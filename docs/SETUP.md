@@ -117,3 +117,13 @@ so importing the same file twice is safe. Bank details are stored in `parties/{i
 - **The bill rules must be deployed before bills can be saved on the live site:**
   `firebase deploy --only firestore -P prod --account <owner account>`
 
+## Goods returned and credits (M3)
+
+- On a bill: **Goods returned** (owner, or bill entry with "Can record goods returned") and **Other credit** (owner only,
+  e.g. rate difference). Amount cannot be more than what is still due; a short note is required; the vendor's
+  credit-note number is optional. Both need an internet connection.
+- The party page has a **Goods returned** button that asks which bill.
+- Mistakes: open the bill and press **Reverse** next to the return or credit (reason required). The amount is due again.
+- **Full ledger** on a party page: choose the year (Apr–Mar by default), calendar year or dates, and filter by type or bill number.
+- These need the updated rules deployed: `firebase deploy --only firestore -P prod --account <owner account>`.
+

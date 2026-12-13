@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/firebase/app_action.dart';
 import '../../core/routing/route_decision.dart';
+import '../bills/adjustment_model.dart';
 import '../bills/bill_model.dart';
 import '../bills/ledger.dart';
 import '../../core/session/session.dart';
@@ -85,7 +86,7 @@ class MoreScreen extends ConsumerWidget {
   }
 }
 
-/// Owner's data health check: reads every bill once and checks its figures add up.
+/// Owner's data health check: reads every bill, return and credit once and checks the figures add up.
 Future<void> _checkData(BuildContext context, String businessId) async {
   List<String>? problems;
   int count = 0;
@@ -95,8 +96,15 @@ Future<void> _checkData(BuildContext context, String businessId) async {
         .collection('businesses/$businessId/bills')
         .get(const GetOptions(source: Source.server)));
     final bills = [for (final d in snap.docs) Bill.fromMap(d.id, d.data())];
+    final adjustments = <Adjustment>[];
+    for (final kind in AdjKind.values) {
+      final s = await runAction(() => FirebaseFirestore.instance
+          .collection('businesses/$businessId/${kind.collection}')
+          .get(const GetOptions(source: Source.server)));
+      adjustments.addAll([for (final d in s.docs) Adjustment.fromMap(kind, d.id, d.data())]);
+    }
     count = bills.length;
-    problems = checkBills(bills);
+    problems = checkBills(bills, adjustments);
   } catch (e) {
     error = e is AppActionError ? e.message : 'Could not run the check.';
   }
@@ -108,7 +116,7 @@ Future<void> _checkData(BuildContext context, String businessId) async {
       content: SingleChildScrollView(
         child: Text(error ??
             (problems!.isEmpty
-                ? 'Checked $count bills. Every amount adds up.'
+                ? 'Checked $count bills with their returns and credits. Every amount adds up.'
                 : 'Checked $count bills.\n\n${problems.join('\n')}')),
       ),
       actions: [FilledButton(onPressed: () => Navigator.pop(c), child: const Text('OK'))],

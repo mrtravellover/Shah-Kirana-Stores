@@ -17,6 +17,8 @@ class Routes {
   static String partyEdit(String id) => '/parties/p/$id/edit';
   static String bill(String id) => '/bill/$id';
   static String billCorrect(String id) => '/bill/$id/correct';
+  static String billReturn(String id) => '/bill/$id/return';
+  static String billCredit(String id) => '/bill/$id/credit';
   static const more = '/more';
   static const members = '/more/members';
 

@@ -666,3 +666,13 @@ Each milestone ends with the tests run and a pass/fail report. Milestones 1 to 4
 - **Reverse / correct:** the owner, or the person who entered the bill, can reverse an untouched bill (reason required). Correct = one batch that reverses the old bill and saves the new one, linked both ways (`replacedByBillId` / `replacesBillId`).
 - **Offline:** a save with no connection goes to an on-phone outbox and is sent when online; the top bar shows "Waiting to sync (n)".
 - **Check data** (More, owner): reads every bill and checks remaining = original − reductions and the status matches.
+
+## M3 as built (13 Dec 2026)
+
+- **Goods returned** (`purchaseReturns`) and **other credits** (`credits`): same fields for both: `partyId, billId, date, fy, amountPaise, note, referenceNumber, status posted|reversed, createdAt, createdBy, lastAuditId` (+ reversal fields). `date` is used for both (the plan said `returnDate` for returns).
+- **One transaction per return / credit / reversal**: the record, the bill's new totals (read fresh inside the transaction) and one audit entry. The bill names the record (`lastEventKind`: return | credit | return_reversal | credit_reversal, `lastEventId`). The rules check that the record was written in this same request (`createdAt` / `reversedAt == request.time`), that the bill total changes by exactly its amount, that `remaining >= 0` (over-return refused) and that the status is right (open / partial / settled).
+- **Who:** returns: owner, or bill entry with "Can record goods returned"; a return is reversed by the owner or the person who recorded it. Credits: owner only. Viewers: neither.
+- A bill with any posted return or credit cannot be reversed or corrected until those are reversed (unchanged M2 rule). Reversing a return or credit reopens the bill.
+- **Ledger:** built on the phone from bills + returns + credits; each reversal is its own opposite line on the day it happened. Filters: financial year (default: current), calendar year, custom dates, all time; type (bills / goods returned / other credits / reversals); bill number. Opening and closing balances always include every entry; the closing balance of "all time" equals what is still due.
+- **Check data** also matches each bill's returned/credited totals against its records.
+- Fixed in M3: the rules' date check now requires exactly 10 characters (`matches()` accepted `2026-12-01x`).

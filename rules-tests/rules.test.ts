@@ -711,6 +711,7 @@ describe("bills", () => {
 
   it("wrong date, wrong financial year, unknown or switched-off party are refused", async () => {
     await assertFails(saveChunk(owner, "bizA", id("eb"), [{ id: id("b"), partyId: P[0], amount: 100, date: "2026-13-01" }]));
+    await assertFails(saveChunk(owner, "bizA", id("eb"), [{ id: id("b"), partyId: P[0], amount: 100, date: "2026-12-01x", fy: "2026-27" }]));
     await assertFails(saveChunk(owner, "bizA", id("eb"), [{ id: id("b"), partyId: P[0], amount: 100, date: "2027-03-31", fy: "2027-28" }]));
     await assertSucceeds(saveChunk(owner, "bizA", id("eb"), [{ id: id("b"), partyId: P[0], amount: 100, date: "2027-03-31", fy: "2026-27" }]));
     await assertSucceeds(saveChunk(owner, "bizA", id("eb"), [{ id: id("b"), partyId: P[0], amount: 100, date: "2027-04-01", fy: "2027-28" }]));
@@ -771,6 +772,235 @@ describe("bills", () => {
     await assertFails(correctBatch(owner, "bizA", "g005", { id: id("b"), partyId: P[5], amount: 100 }, { linkBack: false }));
     // Father may correct his own bill.
     await assertSucceeds(correctBatch(father, "bizA", "g006", { id: id("b"), partyId: P[6], amount: 100 }));
+  });
+});
+
+// ---------- M3: returns and credits ----------
+type Kind = "return" | "credit";
+const COLL: Record<Kind, string> = { return: "purchaseReturns", credit: "credits" };
+const FIELD: Record<Kind, string> = { return: "returnedPaise", credit: "creditedPaise" };
+
+async function billNow(b: string, billId: string) {
+  let data: Record<string, any> = {};
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    data = (await getDoc(doc(ctx.firestore(), `businesses/${b}/bills/${billId}`))).data() ?? {};
+  });
+  return data;
+}
+
+function statusFor(remaining: number, original: number) {
+  return remaining === 0 ? "settled" : remaining === original ? "open" : "partial";
+}
+
+interface AdjOpts {
+  amount?: unknown;
+  date?: string;
+  note?: string;
+  partyId?: string;
+  billDelta?: number; // overrides the bill-side change (to test mismatches)
+  skipBill?: boolean;
+  skipEvent?: boolean;
+  skipAudit?: boolean;
+  billExtra?: Record<string, unknown>;
+}
+
+/** Same batch as AdjustmentRepository.record: event + bill totals + audit. */
+async function recordAdj(who: Person, b: string, kind: Kind, billId: string, evId: string, o: AdjOpts = {}) {
+  const bill = await billNow(b, billId);
+  const amount = o.amount ?? 100;
+  const date = o.date ?? "2026-12-13";
+  const fs = db(who);
+  const batch = writeBatch(fs);
+  const a = audit(fs, b, who.uid, `${kind}.record`, kind, evId);
+  if (!o.skipEvent) {
+    batch.set(doc(fs, `businesses/${b}/${COLL[kind]}/${evId}`), {
+      partyId: o.partyId ?? bill.partyId,
+      billId,
+      date,
+      fy: fyOf(date),
+      amountPaise: amount,
+      note: o.note ?? "2 boxes damaged",
+      referenceNumber: "",
+      status: "posted",
+      createdAt: serverTimestamp(),
+      createdBy: who.uid,
+      lastAuditId: a.auditId,
+    });
+  }
+  if (!o.skipBill) {
+    const delta = o.billDelta ?? (typeof amount === "number" ? amount : 0);
+    const field = FIELD[kind];
+    const next = { ...bill, [field]: (bill[field] ?? 0) + delta };
+    const remaining = next.originalAmountPaise - next.returnedPaise - next.discountedPaise - next.creditedPaise - next.paidPaise;
+    batch.update(doc(fs, `businesses/${b}/bills/${billId}`), {
+      [field]: next[field],
+      remainingPaise: remaining,
+      status: statusFor(remaining, bill.originalAmountPaise),
+      lastEventKind: kind,
+      lastEventId: evId,
+      lastAuditId: a.auditId,
+      ...o.billExtra,
+    });
+  }
+  if (!o.skipAudit) batch.set(a.ref, a.data);
+  return batch.commit();
+}
+
+async function reverseAdj(who: Person, b: string, kind: Kind, evId: string, o: { skipBill?: boolean } = {}) {
+  let ev: Record<string, any> = {};
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    ev = (await getDoc(doc(ctx.firestore(), `businesses/${b}/${COLL[kind]}/${evId}`))).data() ?? {};
+  });
+  const bill = await billNow(b, ev.billId);
+  const fs = db(who);
+  const batch = writeBatch(fs);
+  const a = audit(fs, b, who.uid, `${kind}.reverse`, kind, evId);
+  batch.update(doc(fs, `businesses/${b}/${COLL[kind]}/${evId}`), {
+    status: "reversed",
+    reversedAt: serverTimestamp(),
+    reversedBy: who.uid,
+    reversalReason: "Entered by mistake",
+    lastAuditId: a.auditId,
+  });
+  if (!o.skipBill) {
+    const field = FIELD[kind];
+    const next = { ...bill, [field]: bill[field] - ev.amountPaise };
+    const remaining = next.originalAmountPaise - next.returnedPaise - next.discountedPaise - next.creditedPaise - next.paidPaise;
+    batch.update(doc(fs, `businesses/${b}/bills/${ev.billId}`), {
+      [field]: next[field],
+      remainingPaise: remaining,
+      status: statusFor(remaining, bill.originalAmountPaise),
+      lastEventKind: `${kind}_reversal`,
+      lastEventId: evId,
+      lastAuditId: a.auditId,
+    });
+  }
+  batch.set(a.ref, a.data);
+  return batch.commit();
+}
+
+describe("goods returned and other credits", () => {
+  const viewer: Person = { uid: "viewer3", email: "viewer3@example.test" };
+  const newBill = async (amount: number, partyId = "pr1") => {
+    const billId = id("bill");
+    await saveChunk(owner, "bizA", id("eb"), [{ id: billId, partyId, billNumber: "105", amount }]);
+    return billId;
+  };
+
+  beforeAll(async () => {
+    await env.clearFirestore();
+    await createBusinessBatch(owner, "bizA", "A Traders");
+    await inviteBatch(owner, "bizA", father.email, "entry_operator");
+    await acceptBatch(father, "bizA");
+    await inviteBatch(owner, "bizA", viewer.email, "viewer");
+    await acceptBatch(viewer, "bizA");
+    await addPartiesBatch(owner, "bizA", [{ id: "pr1", name: "ABC TRADERS" }, { id: "pr2", name: "XYZ AGENCY" }]);
+  });
+
+  it("Scenario C (return part): ₹10,000 bill, ₹2,000 returned -> ₹8,000 remaining, partial", async () => {
+    const bill = await newBill(10_000_00);
+    await assertSucceeds(recordAdj(father, "bizA", "return", bill, id("ret"), { amount: 2_000_00 }));
+    const after = await billNow("bizA", bill);
+    expect(after.returnedPaise).toBe(2_000_00);
+    expect(after.remainingPaise).toBe(8_000_00);
+    expect(after.status).toBe("partial");
+  });
+
+  it("a return of the full remaining amount settles the bill; one paisa more is refused", async () => {
+    const bill = await newBill(500_00);
+    await assertSucceeds(recordAdj(owner, "bizA", "return", bill, id("ret"), { amount: 200_00 }));
+    await assertFails(recordAdj(owner, "bizA", "return", bill, id("ret"), { amount: 300_01 }));
+    await assertSucceeds(recordAdj(owner, "bizA", "return", bill, id("ret"), { amount: 300_00 }));
+    expect((await billNow("bizA", bill)).status).toBe("settled");
+    await assertFails(recordAdj(owner, "bizA", "return", bill, id("ret"), { amount: 1 }));
+  });
+
+  it("bad amounts, dates, missing reason, wrong party are refused", async () => {
+    const bill = await newBill(1_000_00);
+    for (const amount of [0, -100, 10.5, "100", 100000000000001]) {
+      await assertFails(recordAdj(owner, "bizA", "return", bill, id("ret"), { amount }));
+    }
+    await assertFails(recordAdj(owner, "bizA", "return", bill, id("ret"), { date: "2026-02-30x" }));
+    await assertFails(recordAdj(owner, "bizA", "return", bill, id("ret"), { note: "" }));
+    await assertFails(recordAdj(owner, "bizA", "return", bill, id("ret"), { partyId: "pr2" }));
+  });
+
+  it("the bill and the event must agree, and both must be written together with an audit", async () => {
+    const bill = await newBill(1_000_00);
+    await assertFails(recordAdj(owner, "bizA", "return", bill, id("ret"), { amount: 100_00, billDelta: 50_00 }));
+    await assertFails(recordAdj(owner, "bizA", "return", bill, id("ret"), { skipBill: true }));
+    await assertFails(recordAdj(owner, "bizA", "return", bill, id("ret"), { skipEvent: true }));
+    await assertFails(recordAdj(owner, "bizA", "return", bill, id("ret"), { skipAudit: true }));
+    await assertFails(recordAdj(owner, "bizA", "return", bill, id("ret"), { billExtra: { paidPaise: 1 } }));
+    await assertFails(recordAdj(owner, "bizA", "return", bill, id("ret"), { billExtra: { status: "settled" } }));
+    // An already-posted return cannot be counted on the bill a second time.
+    const r = id("ret");
+    await assertSucceeds(recordAdj(owner, "bizA", "return", bill, r, { amount: 100_00 }));
+    const b2 = await billNow("bizA", bill);
+    const fs = db(owner);
+    const batch = writeBatch(fs);
+    const a = audit(fs, "bizA", owner.uid, "return.record", "return", r);
+    batch.update(doc(fs, `businesses/bizA/bills/${bill}`), {
+      returnedPaise: b2.returnedPaise + 100_00, remainingPaise: b2.remainingPaise - 100_00,
+      status: "partial", lastEventKind: "return", lastEventId: r, lastAuditId: a.auditId,
+    });
+    batch.set(a.ref, a.data);
+    await assertFails(batch.commit());
+    expect((await billNow("bizA", bill)).returnedPaise).toBe(100_00);
+  });
+
+  it("returns: owner and permitted bill entry yes; bill entry without permission and viewers no", async () => {
+    const bill = await newBill(1_000_00);
+    await assertFails(recordAdj(viewer, "bizA", "return", bill, id("ret")));
+    await assertSucceeds(memberChangeBatch(owner, "bizA", father.uid, { permissions: { ...OPERATOR_PERMS, canRecordReturns: false } }));
+    await assertFails(recordAdj(father, "bizA", "return", bill, id("ret")));
+    await assertSucceeds(memberChangeBatch(owner, "bizA", father.uid, { permissions: OPERATOR_PERMS }));
+    await assertSucceeds(recordAdj(father, "bizA", "return", bill, id("ret")));
+  });
+
+  it("other credits are owner-only and need a reason", async () => {
+    const bill = await newBill(1_000_00);
+    await assertFails(recordAdj(father, "bizA", "credit", bill, id("cr"), { note: "Rate difference" }));
+    await assertFails(recordAdj(owner, "bizA", "credit", bill, id("cr"), { note: "x" }));
+    await assertSucceeds(recordAdj(owner, "bizA", "credit", bill, id("cr"), { amount: 150_00, note: "Rate difference" }));
+    const after = await billNow("bizA", bill);
+    expect(after.creditedPaise).toBe(150_00);
+    expect(after.remainingPaise).toBe(850_00);
+  });
+
+  it("reversing a return reopens the bill; it cannot be reversed twice; the bill can then be reversed", async () => {
+    const bill = await newBill(1_000_00);
+    const r = id("ret");
+    await assertSucceeds(recordAdj(father, "bizA", "return", bill, r, { amount: 1_000_00 }));
+    expect((await billNow("bizA", bill)).status).toBe("settled");
+    await assertFails(reverseBatch(owner, "bizA", bill, "Wrong bill")); // something is posted against it
+    await assertFails(reverseAdj(viewer, "bizA", "return", r));
+    await assertFails(reverseAdj(owner, "bizA", "return", r, { skipBill: true }));
+    await assertSucceeds(reverseAdj(father, "bizA", "return", r)); // the person who recorded it
+    const after = await billNow("bizA", bill);
+    expect(after.returnedPaise).toBe(0);
+    expect(after.remainingPaise).toBe(1_000_00);
+    expect(after.status).toBe("open");
+    await assertFails(reverseAdj(owner, "bizA", "return", r));
+    await assertSucceeds(reverseBatch(owner, "bizA", bill, "Wrong bill"));
+  });
+
+  it("a credit is reversed by the owner only; a reversed bill takes no returns", async () => {
+    const bill = await newBill(1_000_00);
+    const c = id("cr");
+    await assertSucceeds(recordAdj(owner, "bizA", "credit", bill, c, { note: "Rate difference" }));
+    await assertFails(reverseAdj(father, "bizA", "credit", c));
+    await assertSucceeds(reverseAdj(owner, "bizA", "credit", c));
+    await assertSucceeds(reverseBatch(owner, "bizA", bill, "Wrong bill"));
+    await assertFails(recordAdj(owner, "bizA", "return", bill, id("ret")));
+  });
+
+  it("returns and credits cannot be deleted or edited", async () => {
+    const bill = await newBill(1_000_00);
+    const r = id("ret");
+    await assertSucceeds(recordAdj(owner, "bizA", "return", bill, r));
+    await assertFails(deleteDoc(doc(db(owner), `businesses/bizA/purchaseReturns/${r}`)));
+    await assertFails(updateDoc(doc(db(owner), `businesses/bizA/purchaseReturns/${r}`), { amountPaise: 1 }));
   });
 });
 

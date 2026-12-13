@@ -302,7 +302,8 @@ service cloud.firestore {
       function billPath(id) { return /databases/$(db)/documents/businesses/$(b)/bills/$(id); }
       function partyPath(p) { return /databases/$(db)/documents/businesses/$(b)/parties/$(p); }
       function validDate(s) {
-        return s is string && s.matches('^20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$');
+        return s is string && s.size() == 10
+          && s.matches('^20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$');
       }
       // Indian financial year of a "YYYY-MM-DD" date, e.g. "2026-27".
       function fyOf(s) {
@@ -391,9 +392,88 @@ service cloud.firestore {
           && audited(b, 'bill', id);
       }
 
+      // ---------- M3: goods returned and other credits ----------
+      // One batch = the event (return or credit, or its reversal) + the bill's new totals + one
+      // audit entry. The bill names the event (lastEventKind + lastEventId). The event's createdAt
+      // (or reversedAt) equals request.time, so it can only be the event written in this same batch,
+      // and each total changes by exactly the event's amount. remaining >= 0 stops over-returns.
+      function returnPath(id) { return /databases/$(db)/documents/businesses/$(b)/purchaseReturns/$(id); }
+      function creditPath(id) { return /databases/$(db)/documents/businesses/$(b)/credits/$(id); }
+      function canRecordReturns() {
+        return isActiveMember(b) && (member().role == 'owner'
+          || (member().role == 'entry_operator' && member().permissions.canRecordReturns == true));
+      }
+      function adjustmentCreateOk(kind, id) {
+        let d = request.resource.data;
+        return d.keys().hasOnly(['partyId', 'billId', 'date', 'fy', 'amountPaise', 'note', 'referenceNumber',
+                                 'status', 'createdAt', 'createdBy', 'lastAuditId'])
+          && d.partyId is string && d.billId is string
+          && validDate(d.date) && d.fy == fyOf(d.date)
+          && validAmount(d.amountPaise)
+          && validText(d.note, 3, 200)
+          && optText(d.referenceNumber, 40)
+          && d.status == 'posted'
+          && d.createdBy == me() && isNow(d.createdAt)
+          && getAfter(billPath(d.billId)).data.partyId == d.partyId
+          && getAfter(billPath(d.billId)).data.lastEventKind == kind
+          && getAfter(billPath(d.billId)).data.lastEventId == id
+          && audited(b, kind, id);
+      }
+      function adjustmentReverseOk(kind, id) {
+        let old = resource.data;
+        let d = request.resource.data;
+        return old.status == 'posted'
+          && changedKeys().hasOnly(['status', 'reversedAt', 'reversedBy', 'reversalReason', 'lastAuditId'])
+          && d.status == 'reversed' && isNow(d.reversedAt) && d.reversedBy == me()
+          && validText(d.reversalReason, 3, 200)
+          && getAfter(billPath(old.billId)).data.lastEventKind == kind + '_reversal'
+          && getAfter(billPath(old.billId)).data.lastEventId == id
+          && audited(b, kind, id);
+      }
+
+      match /purchaseReturns/{r} {
+        allow create: if canRecordReturns() && adjustmentCreateOk('return', r);
+        // Owner, or the person who recorded it (while they may still record returns).
+        allow update: if canRecordReturns() && (member().role == 'owner' || resource.data.createdBy == me())
+          && adjustmentReverseOk('return', r);
+        allow delete: if false;
+      }
+      match /credits/{c} {
+        allow create: if isOwner(b) && adjustmentCreateOk('credit', c);
+        allow update: if isOwner(b) && adjustmentReverseOk('credit', c);
+        allow delete: if false;
+      }
+
+      // The bill side of a return / credit (or its reversal).
+      function adjustOk(id) {
+        let old = resource.data;
+        let d = request.resource.data;
+        let kind = d.lastEventKind;
+        let isReturn = kind in ['return', 'return_reversal'];
+        let posting = kind in ['return', 'credit'];
+        let ev = isReturn ? getAfter(returnPath(d.lastEventId)).data : getAfter(creditPath(d.lastEventId)).data;
+        let delta = posting ? ev.amountPaise : 0 - ev.amountPaise;
+        let returned = old.returnedPaise + (isReturn ? delta : 0);
+        let credited = old.creditedPaise + (isReturn ? 0 : delta);
+        let remaining = old.originalAmountPaise - returned - old.discountedPaise - credited - old.paidPaise;
+        return isActiveMember(b)
+          && kind in ['return', 'return_reversal', 'credit', 'credit_reversal']
+          && d.lastEventId is string
+          && old.status in ['open', 'partial', 'settled']
+          && changedKeys().hasOnly(['returnedPaise', 'creditedPaise', 'remainingPaise', 'status',
+                                    'lastEventKind', 'lastEventId', 'lastAuditId'])
+          && ev.billId == id && ev.partyId == old.partyId
+          && (posting ? (ev.status == 'posted' && ev.createdAt == request.time)
+                      : (ev.status == 'reversed' && ev.reversedAt == request.time))
+          && d.returnedPaise == returned && d.creditedPaise == credited
+          && remaining >= 0 && d.remainingPaise == remaining
+          && d.status == (remaining == 0 ? 'settled' : (remaining == old.originalAmountPaise ? 'open' : 'partial'))
+          && d.lastAuditId == ev.lastAuditId;
+      }
+
       match /bills/{id} {
         allow create: if canEnterBills() && billShapeOk(request.resource.data, id);
-        allow update: if reverseOk(id);
+        allow update: if reverseOk(id) || adjustOk(id);
         allow delete: if false;
       }
 

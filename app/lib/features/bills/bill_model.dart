@@ -61,7 +61,7 @@ class Bill {
 
   String get statusLabel => switch (status) {
         'open' => 'Unpaid',
-        'partial' => 'Part paid',
+        'partial' => 'Partly settled',
         'settled' => 'Settled',
         'reversed' => 'Reversed',
         _ => status,

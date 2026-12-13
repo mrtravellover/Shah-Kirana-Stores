@@ -11,6 +11,8 @@ import '../../core/session/session.dart';
 import '../../core/widgets/common.dart';
 import '../parties/party_model.dart';
 import '../parties/party_repository.dart';
+import 'adjustment_model.dart';
+import 'adjustment_screen.dart';
 import 'bill_model.dart';
 import 'bill_repository.dart';
 import 'entry_draft.dart';
@@ -109,6 +111,7 @@ class BillDetailScreen extends ConsumerWidget {
                     ]),
                   ),
                 ),
+              BillAdjustmentsCard(bill: b),
               if (b.replacesBillId != null)
                 TextButton.icon(
                   onPressed: () => context.push(Routes.bill(b.replacesBillId!)),
@@ -116,6 +119,22 @@ class BillDetailScreen extends ConsumerWidget {
                   label: const Text('This bill corrects an earlier one: open it'),
                 ),
               const SizedBox(height: 8),
+              if (b.isOpen && canRecord(m, AdjKind.goodsReturn)) ...[
+                FilledButton.icon(
+                  onPressed: () => context.push(Routes.billReturn(b.id)),
+                  icon: const Icon(Icons.assignment_return_outlined),
+                  label: const Text('Goods returned'),
+                ),
+                const SizedBox(height: 8),
+              ],
+              if (b.isOpen && canRecord(m, AdjKind.credit)) ...[
+                OutlinedButton.icon(
+                  onPressed: () => context.push(Routes.billCredit(b.id)),
+                  icon: const Icon(Icons.price_change_outlined),
+                  label: const Text('Other credit (rate difference etc.)'),
+                ),
+                const SizedBox(height: 8),
+              ],
               if (canChange) ...[
                 FilledButton.tonalIcon(
                   onPressed: () => context.push(Routes.billCorrect(b.id)),
@@ -138,7 +157,8 @@ class BillDetailScreen extends ConsumerWidget {
                 Text(
                   b.untouched
                       ? 'Only the owner, or the person who entered it, can correct this bill.'
-                      : 'Something is recorded against this bill, so it cannot be changed directly.',
+                      : 'Returns or credits are recorded against this bill. To correct or reverse the bill, '
+                          'reverse those first.',
                   style: t.bodyMedium,
                 ),
             ],

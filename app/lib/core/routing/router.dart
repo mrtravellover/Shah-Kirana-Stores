@@ -4,6 +4,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../features/auth/sign_in_screen.dart';
 import '../../features/auth/verify_email_screen.dart';
+import '../../features/bills/adjustment_model.dart';
+import '../../features/bills/adjustment_screen.dart';
 import '../../features/bills/bill_detail_screen.dart';
 import '../../features/bills/dues_screen.dart';
 import '../../features/bills/entry_screen.dart';
@@ -53,6 +55,14 @@ final routerProvider = Provider<GoRouter>((ref) {
           GoRoute(
             path: 'correct',
             builder: (_, s) => CorrectBillScreen(billId: s.pathParameters['id']!),
+          ),
+          GoRoute(
+            path: 'return',
+            builder: (_, s) => AdjustmentScreen(billId: s.pathParameters['id']!, kind: AdjKind.goodsReturn),
+          ),
+          GoRoute(
+            path: 'credit',
+            builder: (_, s) => AdjustmentScreen(billId: s.pathParameters['id']!, kind: AdjKind.credit),
           ),
         ],
       ),
