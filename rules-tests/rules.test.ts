@@ -385,6 +385,168 @@ describe("full membership story", () => {
   });
 });
 
+// ---------- parties (same batches as app/lib/core/data/party_repository.dart) ----------
+
+interface PartyInput {
+  name: string;
+  city?: string;
+  gstin?: string;
+  bank?: { accountNumber: string; ifsc: string; bankName: string; accountHolder?: string };
+}
+
+function partyFields(p: PartyInput) {
+  return {
+    name: p.name,
+    nameKey: p.name.toLowerCase(),
+    city: p.city ?? "",
+    gstin: p.gstin ?? "",
+    phone: "",
+    notes: "",
+    active: true,
+  };
+}
+
+/** Adds several parties (optionally with bank details) in ONE batch, one audit entry per party. */
+function addPartiesBatch(who: Person, b: string, parties: (PartyInput & { id: string })[], extra: Record<string, unknown> = {}) {
+  const fs = db(who);
+  const batch = writeBatch(fs);
+  for (const p of parties) {
+    const a = audit(fs, b, who.uid, "party.create", "party", p.id);
+    batch.set(doc(fs, `businesses/${b}/parties/${p.id}`), {
+      ...partyFields(p),
+      outstandingPaise: 0,
+      openBillCount: 0,
+      createdAt: serverTimestamp(),
+      createdBy: who.uid,
+      updatedAt: serverTimestamp(),
+      updatedBy: who.uid,
+      lastAuditId: a.auditId,
+      ...extra,
+    });
+    if (p.bank) {
+      batch.set(doc(fs, `businesses/${b}/parties/${p.id}/private/bank`), {
+        accountHolder: "",
+        ...p.bank,
+        updatedAt: serverTimestamp(),
+        updatedBy: who.uid,
+        lastAuditId: a.auditId,
+      });
+    }
+    batch.set(a.ref, a.data);
+  }
+  return batch.commit();
+}
+
+function editPartyBatch(who: Person, b: string, id: string, change: Record<string, unknown>, bank?: Record<string, unknown>) {
+  const fs = db(who);
+  const batch = writeBatch(fs);
+  const a = audit(fs, b, who.uid, "party.update", "party", id);
+  batch.update(doc(fs, `businesses/${b}/parties/${id}`), {
+    ...change,
+    updatedAt: serverTimestamp(),
+    updatedBy: who.uid,
+    lastAuditId: a.auditId,
+  });
+  if (bank) {
+    batch.set(doc(fs, `businesses/${b}/parties/${id}/private/bank`), {
+      accountHolder: "",
+      ...bank,
+      updatedAt: serverTimestamp(),
+      updatedBy: who.uid,
+      lastAuditId: a.auditId,
+    });
+  }
+  batch.set(a.ref, a.data);
+  return batch.commit();
+}
+
+describe("parties", () => {
+  const viewer: Person = { uid: "viewer1", email: "viewer@example.test" };
+  const BANK = { accountNumber: "36547218986", ifsc: "SBIN0000396", bankName: "SBI" };
+
+  beforeAll(async () => {
+    await env.clearFirestore();
+    await createBusinessBatch(owner, "bizA", "A Traders");
+    await createBusinessBatch(ownerB, "bizB", "B Traders");
+    await inviteBatch(owner, "bizA", father.email, "entry_operator");
+    await acceptBatch(father, "bizA");
+    await inviteBatch(owner, "bizA", viewer.email, "viewer");
+    await acceptBatch(viewer, "bizA");
+  });
+
+  it("owner adds a party with bank details", async () => {
+    await assertSucceeds(addPartiesBatch(owner, "bizA", [
+      { id: "party0001", name: "AGRAWAL STORES", city: "RATLAM", gstin: "23AWRPA6001C2Z7", bank: BANK },
+    ]));
+  });
+  it("owner imports 15 parties (with bank details) in one batch", async () => {
+    const list = Array.from({ length: 15 }, (_, i) => ({
+      id: `imp${String(i).padStart(6, "0")}`,
+      name: `IMPORTED PARTY ${i}`,
+      bank: BANK,
+    }));
+    await assertSucceeds(addPartiesBatch(owner, "bizA", list));
+  });
+  it("father can add a party (has 'Can add new parties'), without bank details", async () => {
+    await assertSucceeds(addPartiesBatch(father, "bizA", [{ id: "party0002", name: "AMIT AGENCIES" }]));
+    await assertFails(addPartiesBatch(father, "bizA", [{ id: "party0003", name: "X TRADERS", bank: BANK }]));
+  });
+  it("a viewer and an outsider cannot add parties", async () => {
+    await assertFails(addPartiesBatch(viewer, "bizA", [{ id: "party0004", name: "VIEW ONLY" }]));
+    await assertFails(addPartiesBatch(ownerB, "bizA", [{ id: "party0005", name: "OUTSIDER" }]));
+  });
+  it("bad data is refused", async () => {
+    await assertFails(addPartiesBatch(owner, "bizA", [{ id: "party0006", name: "X" }])); // too short
+    await assertFails(addPartiesBatch(owner, "bizA", [{ id: "party0007", name: "BAD GST", gstin: "12345" }]));
+    await assertFails(addPartiesBatch(owner, "bizA", [{ id: "party0008", name: "BAD IFSC", bank: { ...BANK, ifsc: "SBI123" } }]));
+    await assertFails(addPartiesBatch(owner, "bizA", [{ id: "party0009", name: "BAD ACCOUNT", bank: { ...BANK, accountNumber: "12AB" } }]));
+    await assertFails(addPartiesBatch(owner, "bizA", [{ id: "party0010", name: "FAKE DUES" }], { outstandingPaise: 500 }));
+  });
+  it("adding without an audit entry is refused", async () => {
+    await assertFails(
+      setDoc(doc(db(owner), "businesses/bizA/parties/party0011"), {
+        ...partyFields({ name: "NO AUDIT" }),
+        outstandingPaise: 0,
+        openBillCount: 0,
+        createdAt: serverTimestamp(),
+        createdBy: owner.uid,
+        updatedAt: serverTimestamp(),
+        updatedBy: owner.uid,
+        lastAuditId: "missing",
+      }),
+    );
+  });
+  it("everyone in the business sees parties; only the owner sees bank details", async () => {
+    await assertSucceeds(getDoc(doc(db(father), "businesses/bizA/parties/party0001")));
+    await assertSucceeds(getDoc(doc(db(viewer), "businesses/bizA/parties/party0001")));
+    await assertFails(getDoc(doc(db(father), "businesses/bizA/parties/party0001/private/bank")));
+    await assertFails(getDoc(doc(db(viewer), "businesses/bizA/parties/party0001/private/bank")));
+    await assertSucceeds(getDoc(doc(db(owner), "businesses/bizA/parties/party0001/private/bank")));
+    await assertFails(getDoc(doc(db(ownerB), "businesses/bizA/parties/party0001")));
+  });
+  it("owner edits details and bank details", async () => {
+    await assertSucceeds(
+      editPartyBatch(owner, "bizA", "party0001", { ...partyFields({ name: "AGRAWAL STORES", city: "RATLAM (MP)" }) }, {
+        ...BANK,
+        accountNumber: "11112222333",
+      }),
+    );
+  });
+  it("owner switches a party off and on (never deletes)", async () => {
+    await assertSucceeds(editPartyBatch(owner, "bizA", "party0002", { active: false }));
+    await assertSucceeds(editPartyBatch(owner, "bizA", "party0002", { active: true }));
+    await assertFails(deleteDoc(doc(db(owner), "businesses/bizA/parties/party0002")));
+  });
+  it("father cannot edit or switch off parties, or change dues", async () => {
+    await assertFails(editPartyBatch(father, "bizA", "party0001", { city: "INDORE" }));
+    await assertFails(editPartyBatch(father, "bizA", "party0001", { active: false }));
+    await assertFails(editPartyBatch(owner, "bizA", "party0001", { outstandingPaise: 100 }));
+  });
+  it("name key must match the name (keeps search and duplicate checks honest)", async () => {
+    await assertFails(editPartyBatch(owner, "bizA", "party0001", { name: "NEW NAME", nameKey: "old name" }));
+  });
+});
+
 describe("profiles and closed collections", () => {
   it("users manage only their own profile", async () => {
     const ok = { displayName: "Father", email: father.email, updatedAt: serverTimestamp() };

@@ -7,6 +7,9 @@ import '../../features/auth/verify_email_screen.dart';
 import '../../features/home/home_screen.dart';
 import '../../features/more/members_screen.dart';
 import '../../features/more/more_screen.dart';
+import '../../features/parties/parties_screen.dart';
+import '../../features/parties/party_form_screen.dart';
+import '../../features/parties/party_import_screen.dart';
 import '../../features/shell/app_shell.dart';
 import '../../features/shell/coming_soon_screen.dart';
 import '../../features/workspace/workspace_screen.dart';
@@ -68,11 +71,18 @@ final routerProvider = Provider<GoRouter>((ref) {
           StatefulShellBranch(routes: [
             GoRoute(
               path: Routes.parties,
-              builder: (_, _) => const ComingSoonScreen(
-                title: 'Parties',
-                icon: Icons.storefront,
-                message: 'The party list arrives in the next update (Milestone 2).',
-              ),
+              builder: (_, _) => const PartiesScreen(),
+              routes: [
+                GoRoute(path: 'new', builder: (_, _) => const PartyFormScreen()),
+                GoRoute(path: 'import', builder: (_, _) => const PartyImportScreen()),
+                GoRoute(
+                  path: 'p/:id',
+                  builder: (_, s) => PartyFormScreen(
+                    key: ValueKey(s.pathParameters['id']),
+                    partyId: s.pathParameters['id'],
+                  ),
+                ),
+              ],
             ),
           ]),
           StatefulShellBranch(routes: [

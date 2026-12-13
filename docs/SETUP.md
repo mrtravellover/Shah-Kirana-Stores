@@ -87,3 +87,22 @@ owner's export in the app.
 
 Never commit service-account keys, `.env` files or real config. The Admin SDK key is not
 needed by the app at all.
+
+## Logins (no self sign-up)
+
+The website has no "Create account" button. Only people you add can sign in:
+
+1. Firebase console → **Authentication → Users → Add user**: enter their email and a temporary password.
+2. They open the site and sign in. The first time, the site emails them a confirmation link; they open it and tap **Continue**.
+3. Owner only, first time: create the business. Then **More → Members and access → Invite** each other person by the same email.
+4. The invited person signs in and accepts the invitation.
+
+Someone who has a login but no invitation sees no business data: firestore.rules only let members read a business.
+To also block account creation through the Firebase API itself, turn off **Authentication → Settings → User actions → Enable create (sign-up)**.
+
+## Parties
+
+Parties tab: search, add, edit (owner), switch off (owner; history is kept, nothing is deleted).
+**Import parties from Excel** (owner): first sheet, heading row with a party-name column; ACCOUNT, IFSC, BANK, GST
+columns are read if present. "NAME - CITY" is split into name and city. Rows already in the list are skipped,
+so importing the same file twice is safe. Bank details are stored in `parties/{id}/private/bank` and only the owner can read them.

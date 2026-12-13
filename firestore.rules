@@ -225,13 +225,72 @@ service cloud.firestore {
         allow update, delete: if false;
       }
 
-      // Owner-only party bank details (written in a later milestone).
-      match /parties/{p}/private/{d} {
-        allow read: if isOwner(b);
-        allow write: if false;
+      // ---------- parties ----------
+      function optText(s, max) {
+        return s is string && s.size() <= max && s == s.trim();
+      }
+      function member() { return get(memberPath(b, me())).data; }
+      function canAddParty() {
+        return isActiveMember(b)
+          && (member().role == 'owner'
+              || (member().role == 'entry_operator' && member().permissions.canQuickAddParty == true));
+      }
+      // Editable details, shared by create and update.
+      function partyDetailsOk(d) {
+        return validText(d.name, 2, 80)
+          && d.nameKey == d.name.lower()
+          && optText(d.city, 60)
+          && optText(d.gstin, 15)
+          && (d.gstin == '' || d.gstin.matches('^[0-9]{2}[A-Z0-9]{13}$'))
+          && optText(d.phone, 20)
+          && optText(d.notes, 300)
+          && d.active is bool;
       }
 
-      // Ledger collections: readable by members; writes are added milestone by milestone.
+      match /parties/{p} {
+        // Reads: covered by the ledger-collections rule below (active members).
+        allow create: if canAddParty()
+          && request.resource.data.keys().hasOnly(['name', 'nameKey', 'city', 'gstin', 'phone', 'notes', 'active',
+                                                    'outstandingPaise', 'openBillCount',
+                                                    'createdAt', 'createdBy', 'updatedAt', 'updatedBy', 'lastAuditId'])
+          && partyDetailsOk(request.resource.data)
+          && request.resource.data.active == true
+          && request.resource.data.outstandingPaise == 0
+          && request.resource.data.openBillCount == 0
+          && request.resource.data.createdBy == me() && isNow(request.resource.data.createdAt)
+          && request.resource.data.updatedBy == me() && isNow(request.resource.data.updatedAt)
+          && audited(b, 'party', p);
+        // Only the owner edits details or switches a party off/on. Totals are never edited here.
+        allow update: if isOwner(b)
+          && changedKeys().hasOnly(['name', 'nameKey', 'city', 'gstin', 'phone', 'notes', 'active',
+                                    'updatedAt', 'updatedBy', 'lastAuditId'])
+          && partyDetailsOk(request.resource.data)
+          && request.resource.data.updatedBy == me() && isNow(request.resource.data.updatedAt)
+          && audited(b, 'party', p);
+        allow delete: if false;
+      }
+
+      // Owner-only bank details for a party (one doc: private/bank).
+      match /parties/{p}/private/{d} {
+        allow read: if isOwner(b);
+        allow create, update: if isOwner(b) && d == 'bank'
+          && request.resource.data.keys().hasOnly(['accountNumber', 'ifsc', 'bankName', 'accountHolder',
+                                                    'updatedAt', 'updatedBy', 'lastAuditId'])
+          && optText(request.resource.data.accountNumber, 20)
+          && (request.resource.data.accountNumber == ''
+              || request.resource.data.accountNumber.matches('^[0-9]{6,20}$'))
+          && optText(request.resource.data.ifsc, 11)
+          && (request.resource.data.ifsc == '' || request.resource.data.ifsc.matches('^[A-Z]{4}0[A-Z0-9]{6}$'))
+          && optText(request.resource.data.bankName, 60)
+          && optText(request.resource.data.accountHolder, 80)
+          && request.resource.data.updatedBy == me() && isNow(request.resource.data.updatedAt)
+          && existsAfter(/databases/$(db)/documents/businesses/$(b)/parties/$(p))
+          && audited(b, 'party', p);
+        allow delete: if false;
+      }
+
+      // Ledger collections: readable by members. Writes are added milestone by milestone
+      // (parties above); this rule itself never allows a write.
       match /{coll}/{id} {
         allow read: if isActiveMember(b) && coll in [
           'parties', 'bills', 'entryBatches', 'purchaseReturns', 'discounts', 'credits',

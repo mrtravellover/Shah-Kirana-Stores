@@ -9,11 +9,14 @@ class Routes {
   static const entry = '/entry';
   static const dues = '/dues';
   static const parties = '/parties';
+  static const partyNew = '/parties/new';
+  static const partyImport = '/parties/import';
+  static String party(String id) => '/parties/p/$id';
   static const more = '/more';
   static const members = '/more/members';
 
   /// Routes only the owner may open. The server enforces the same rules.
-  static const ownerOnly = {members};
+  static const ownerOnly = {members, partyImport};
 }
 
 /// Where the router should send the user, or null to stay. Pure and unit-tested.
@@ -43,6 +46,7 @@ String? decideRedirect(
         return Routes.home;
       }
       if (location == Routes.workspace && !pickerRequested) return Routes.home;
+      if (!isOwner && location == Routes.partyImport) return Routes.parties;
       if (!isOwner && Routes.ownerOnly.contains(location)) return Routes.more;
       return null;
   }
