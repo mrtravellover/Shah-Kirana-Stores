@@ -1,0 +1,6 @@
+{
+  "_comment": "EMULATOR-ONLY test accounts for manual testing against the local Auth emulator (project demo-vendor-ledger). These accounts do not exist anywhere else. Never reuse these passwords for real accounts.",
+  "owner": { "name": "Demo Son", "email": "demo.owner@example.test", "password": "Emu-Owner-7731" },
+  "father": { "name": "Demo Father", "email": "demo.father@example.test", "password": "Emu-Father-4482" },
+  "business": "DEMO - Sample Traders"
+}

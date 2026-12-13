@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en-IN">
+<head>
+  <base href="$FLUTTER_BASE_HREF">
+
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Bills, dues and payments to vendors for the family business.">
+  <meta name="theme-color" content="#1F5F7A">
+  <meta name="robots" content="noindex, nofollow">
+
+  <!-- Installable from Chrome: "Install app" / "Add to Home screen" -->
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Ledger">
+  <link rel="apple-touch-icon" href="icons/Icon-192.png">
+  <link rel="icon" type="image/png" href="favicon.png"/>
+  <link rel="manifest" href="manifest.json">
+
+  <title>Vendor Ledger</title>
+  <style>
+    #loading { font: 20px system-ui, sans-serif; color: #1F5F7A; text-align: center; margin-top: 40vh; }
+  </style>
+</head>
+<body>
+  <div id="loading">Opening Vendor Ledger…</div>
+  <script>
+    window.addEventListener('flutter-first-frame', function () {
+      var el = document.getElementById('loading');
+      if (el) el.remove();
+    });
+  </script>
+  <script src="flutter_bootstrap.js" async></script>
+</body>
+</html>

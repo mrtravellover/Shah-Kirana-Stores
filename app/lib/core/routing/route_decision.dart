@@ -1,0 +1,49 @@
+import '../session/session.dart';
+
+class Routes {
+  static const loading = '/loading';
+  static const signIn = '/sign-in';
+  static const verifyEmail = '/verify-email';
+  static const workspace = '/workspace';
+  static const home = '/home';
+  static const entry = '/entry';
+  static const dues = '/dues';
+  static const parties = '/parties';
+  static const more = '/more';
+  static const members = '/more/members';
+
+  /// Routes only the owner may open. The server enforces the same rules.
+  static const ownerOnly = {members};
+}
+
+/// Where the router should send the user, or null to stay. Pure and unit-tested.
+///
+/// [pickerRequested] is true only when the user chose "Switch business"; otherwise a
+/// visit to the picker caused by a transient startup state is left as soon as the
+/// session is ready.
+String? decideRedirect(
+  SessionKind kind, {
+  required bool isOwner,
+  required String location,
+  bool pickerRequested = false,
+}) {
+  String? goIfNot(String target) => location == target ? null : target;
+
+  switch (kind) {
+    case SessionKind.loading:
+      return goIfNot(Routes.loading);
+    case SessionKind.signedOut:
+      return goIfNot(Routes.signIn);
+    case SessionKind.needsVerification:
+      return goIfNot(Routes.verifyEmail);
+    case SessionKind.noWorkspace:
+      return goIfNot(Routes.workspace);
+    case SessionKind.ready:
+      if (location == Routes.loading || location == Routes.signIn || location == Routes.verifyEmail) {
+        return Routes.home;
+      }
+      if (location == Routes.workspace && !pickerRequested) return Routes.home;
+      if (!isOwner && Routes.ownerOnly.contains(location)) return Routes.more;
+      return null;
+  }
+}

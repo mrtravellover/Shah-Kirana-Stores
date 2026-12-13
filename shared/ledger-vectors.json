@@ -1,0 +1,89 @@
+{
+  "_comment": "Shared money/ledger test cases. Both functions/ (TypeScript) and app/ (Dart) test suites must pass every case. Amounts are integer paise.",
+  "parse": [
+    { "in": "50000", "out": 5000000 },
+    { "in": "50,000", "out": 5000000 },
+    { "in": "1,12,000", "out": 11200000 },
+    { "in": "₹ 49,500.50", "out": 4950050 },
+    { "in": "49500.5", "out": 4950050 },
+    { "in": "0.01", "out": 1 },
+    { "in": "0", "out": 0 },
+    { "in": "  12000 ", "out": 1200000 },
+    { "in": ".5", "out": 50 },
+    { "in": "5.", "out": 500 },
+    { "in": "1,2,3", "out": 12300 },
+    { "in": "10000000000", "out": 1000000000000 },
+    { "in": "10000000000.01", "error": "too_large" },
+    { "in": "", "error": "empty" },
+    { "in": "   ", "error": "empty" },
+    { "in": "-500", "error": "invalid" },
+    { "in": "12.345", "error": "too_many_decimals" },
+    { "in": "1e5", "error": "invalid" },
+    { "in": "abc", "error": "invalid" },
+    { "in": "12..5", "error": "invalid" },
+    { "in": ".", "error": "invalid" }
+  ],
+  "format": [
+    { "paise": 0, "out": "₹0.00" },
+    { "paise": 1, "out": "₹0.01" },
+    { "paise": 100000, "out": "₹1,000.00" },
+    { "paise": 5000000, "out": "₹50,000.00" },
+    { "paise": 11200000, "out": "₹1,12,000.00" },
+    { "paise": 4950050, "out": "₹49,500.50" },
+    { "paise": -50000, "out": "-₹500.00" },
+    { "paise": 123456789012, "out": "₹1,23,45,67,890.12" }
+  ],
+  "financialYear": [
+    { "date": "2026-03-31", "out": "2025-26" },
+    { "date": "2026-04-01", "out": "2026-27" },
+    { "date": "2026-12-13", "out": "2026-27" },
+    { "date": "2027-01-01", "out": "2026-27" },
+    { "date": "1999-04-01", "out": "1999-00" },
+    { "date": "2024-02-29", "out": "2023-24" },
+    { "date": "2026-02-29", "error": "invalid_date" },
+    { "date": "2026-02-30", "error": "invalid_date" },
+    { "date": "2026-4-1", "error": "invalid_date" },
+    { "date": "13/12/2026", "error": "invalid_date" }
+  ],
+  "suggestPercentDiscount": [
+    { "amountPaise": 5000000, "basisPoints": 100, "out": 50000 },
+    { "amountPaise": 1234500, "basisPoints": 150, "out": 18500 },
+    { "amountPaise": 100000, "basisPoints": 250, "out": 2500 },
+    { "amountPaise": 15000, "basisPoints": 100, "out": 200 },
+    { "amountPaise": 14900, "basisPoints": 100, "out": 100 },
+    { "amountPaise": 0, "basisPoints": 100, "out": 0 },
+    { "amountPaise": 1000000000000, "basisPoints": 10000, "out": 1000000000000 }
+  ],
+  "billRemaining": [
+    { "original": 1000000, "returned": 200000, "discounted": 0, "credited": 0, "paid": 800000, "out": 0 },
+    { "original": 5000000, "returned": 0, "discounted": 50000, "credited": 0, "paid": 4950000, "out": 0 },
+    { "original": 5000000, "returned": 0, "discounted": 50000, "credited": 0, "paid": 4550000, "out": 400000 },
+    { "original": 5000000, "returned": 0, "discounted": 0, "credited": 0, "paid": 2000000, "out": 3000000 },
+    { "original": 1000000, "returned": 600000, "discounted": 0, "credited": 0, "paid": 500000, "error": "over_settled" }
+  ],
+  "billStatus": [
+    { "original": 5000000, "remaining": 5000000, "reversed": false, "out": "open" },
+    { "original": 5000000, "remaining": 3000000, "reversed": false, "out": "partial" },
+    { "original": 5000000, "remaining": 0, "reversed": false, "out": "settled" },
+    { "original": 5000000, "remaining": 5000000, "reversed": true, "out": "reversed" }
+  ],
+  "splitDiscount": [
+    { "totalPaise": 50000, "remainings": [3000000, 2000000], "out": [30000, 20000] },
+    { "totalPaise": 100000, "remainings": [1000000, 1000000, 1000000], "out": [33400, 33300, 33300] },
+    { "totalPaise": 10050, "remainings": [500000, 1000000], "out": [3300, 6750] },
+    { "totalPaise": 600000, "remainings": [500000, 100000], "out": [500000, 100000] },
+    { "totalPaise": 300, "remainings": [100, 10000], "out": [0, 300] },
+    { "totalPaise": 0, "remainings": [100, 200], "out": [0, 0] },
+    { "totalPaise": 700000, "remainings": [500000, 100000], "error": "exceeds_remaining" }
+  ],
+  "billNumberKey": [
+    { "in": " a-24 ", "out": "A-24" },
+    { "in": "0012/a", "out": "0012/A" },
+    { "in": "  Bill   101 ", "out": "BILL 101" },
+    { "in": "2026/15", "out": "2026/15" }
+  ],
+  "nameKey": [
+    { "in": "  ABC   Traders ", "out": "abc traders" },
+    { "in": "XYZ Agency", "out": "xyz agency" }
+  ]
+}

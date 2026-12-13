@@ -1,0 +1,244 @@
+rules_version = '2';
+
+// Vendor Ledger security rules: on the free Spark plan these ARE the backend
+// (docs/ARCHITECTURE_PLAN.md, ADR-2R).
+//
+// Principles:
+//  * Reads: active members of a business only.
+//  * Writes: only the exact shapes the app produces, only by the right role,
+//    timestamps = request.time, actor = caller.
+//  * Every business write names an audit entry (lastAuditId) that must be created in the
+//    same batch for the same entity by the same person.
+//  * Nothing is ever deleted.
+//  * Financial collections (bills, payments, ...) stay closed until their rules arrive
+//    with the milestone that adds them.
+service cloud.firestore {
+  match /databases/{db}/documents {
+
+    // ---------- identity ----------
+    function signedIn() { return request.auth != null; }
+    function me() { return request.auth.uid; }
+    function verified() { return signedIn() && request.auth.token.email_verified == true; }
+    function myEmail() { return request.auth.token.email.lower(); }
+    function isNow(t) { return t == request.time; }
+    // Signed in (password entered) within the last 5 minutes.
+    function recentLogin() {
+      return request.time.toMillis() - request.auth.token.auth_time * 1000 < 300000;
+    }
+
+    // ---------- paths ----------
+    function bizPath(b) { return /databases/$(db)/documents/businesses/$(b); }
+    function memberPath(b, u) { return /databases/$(db)/documents/businesses/$(b)/members/$(u); }
+    function invitePath(b, e) { return /databases/$(db)/documents/businesses/$(b)/invites/$(e); }
+    function auditPath(b, a) { return /databases/$(db)/documents/businesses/$(b)/auditLogs/$(a); }
+
+    // ---------- membership ----------
+    function isActiveMember(b) {
+      return signedIn() && exists(memberPath(b, me())) && get(memberPath(b, me())).data.active == true;
+    }
+    function isOwner(b) {
+      return isActiveMember(b) && get(memberPath(b, me())).data.role == 'owner';
+    }
+    // State after this batch (for batches that create the membership itself).
+    function isActiveMemberAfter(b) {
+      return signedIn() && existsAfter(memberPath(b, me()))
+        && getAfter(memberPath(b, me())).data.active == true;
+    }
+
+    // ---------- shared validators ----------
+    function validText(s, min, max) {
+      return s is string && s.size() >= min && s.size() <= max && s == s.trim();
+    }
+    function validPermissions(p) {
+      return p is map
+        && p.keys().hasOnly(['canConfirmPayments', 'canRecordReturns', 'canRecordDiscounts', 'canQuickAddParty'])
+        && p.keys().hasAll(['canConfirmPayments', 'canRecordReturns', 'canRecordDiscounts', 'canQuickAddParty'])
+        && p.canConfirmPayments is bool && p.canRecordReturns is bool
+        && p.canRecordDiscounts is bool && p.canQuickAddParty is bool;
+    }
+    // The write names an audit entry written in the same batch, by me, about this entity.
+    function audited(b, entityType, entityId) {
+      let a = request.resource.data.lastAuditId;
+      return a is string && existsAfter(auditPath(b, a))
+        && getAfter(auditPath(b, a)).data.actorUid == me()
+        && getAfter(auditPath(b, a)).data.entityType == entityType
+        && getAfter(auditPath(b, a)).data.entityId == entityId;
+    }
+    function changedKeys() {
+      return request.resource.data.diff(resource.data).affectedKeys();
+    }
+
+    // ---------- users (own profile only) ----------
+    match /users/{uid} {
+      allow read: if signedIn() && me() == uid;
+      allow create, update: if signedIn() && me() == uid
+        && request.resource.data.keys().hasOnly(['displayName', 'email', 'updatedAt'])
+        && validText(request.resource.data.displayName, 1, 80)
+        && request.resource.data.email == myEmail()
+        && isNow(request.resource.data.updatedAt);
+      allow delete: if false;
+    }
+
+    // "Which businesses am I in?" (collection-group query on my own membership docs,
+    // including inactive ones so the app can say "access turned off").
+    match /{path=**}/members/{memberUid} {
+      allow read: if signedIn() && resource.data.uid == me();
+    }
+
+    // "Which invitations are for me?" (collection-group query by my verified email).
+    match /{path=**}/invites/{inviteEmail} {
+      allow read: if verified() && resource.data.email == myEmail();
+    }
+
+    match /businesses/{b} {
+      allow read: if isActiveMember(b);
+
+      // Create a business: caller becomes owner in the same batch, audited.
+      allow create: if verified()
+        && request.resource.data.keys().hasOnly(['name', 'currency', 'timezone', 'financialYearStartMonth',
+                                                  'status', 'createdAt', 'createdBy', 'lastAuditId'])
+        && validText(request.resource.data.name, 2, 80)
+        && request.resource.data.currency == 'INR'
+        && request.resource.data.timezone == 'Asia/Kolkata'
+        && request.resource.data.financialYearStartMonth == 4
+        && request.resource.data.status == 'active'
+        && request.resource.data.createdBy == me()
+        && isNow(request.resource.data.createdAt)
+        && existsAfter(memberPath(b, me()))
+        && getAfter(memberPath(b, me())).data.role == 'owner'
+        && audited(b, 'business', b);
+      allow update, delete: if false;
+
+      // ---------- members ----------
+      function memberShapeOk(m) {
+        let d = request.resource.data;
+        return d.keys().hasOnly(['uid', 'businessId', 'businessName', 'role', 'active', 'permissions', 'email',
+                                 'displayName', 'invitedAt', 'invitedBy', 'joinedAt', 'lastAuditId'])
+          && d.uid == m && d.businessId == b && d.active == true
+          && validPermissions(d.permissions)
+          && d.email == myEmail()
+          && validText(d.displayName, 1, 80)
+          && isNow(d.joinedAt)
+          && audited(b, 'member', m);
+      }
+      // Founding owner: only while the business itself is being created by me in this batch.
+      function foundingOwner() {
+        let d = request.resource.data;
+        return !exists(bizPath(b)) && existsAfter(bizPath(b))
+          && getAfter(bizPath(b)).data.createdBy == me()
+          && d.role == 'owner'
+          && d.businessName == getAfter(bizPath(b)).data.name
+          && d.invitedAt == null && d.invitedBy == null;
+      }
+      // Joining by invite: the pending invite for my verified email is accepted in this batch,
+      // and my role/permissions are copied from it exactly.
+      function acceptingInvite() {
+        let d = request.resource.data;
+        let inv = invitePath(b, myEmail());
+        return exists(inv)
+          && get(inv).data.status == 'pending'
+          && getAfter(inv).data.status == 'accepted'
+          && getAfter(inv).data.acceptedBy == me()
+          && d.role == get(inv).data.role
+          && d.permissions == get(inv).data.permissions
+          && d.invitedBy == get(inv).data.createdBy
+          && d.invitedAt == get(inv).data.createdAt
+          && d.businessName == get(bizPath(b)).data.name;
+      }
+      // Owner changes another member's access or permissions (never the owner's own record).
+      function ownerUpdatesMember(m) {
+        let before = resource.data;
+        let after = request.resource.data;
+        let changed = changedKeys();
+        return isOwner(b) && m != me() && before.role != 'owner'
+          && changed.hasOnly(['active', 'permissions', 'changedAt', 'changedBy', 'lastAuditId'])
+          && after.active is bool
+          && validPermissions(after.permissions)
+          && (!('permissions' in changed) || before.role == 'entry_operator')
+          && isNow(after.changedAt) && after.changedBy == me()
+          // Turning access OFF needs a fresh password entry.
+          && (after.active == before.active || after.active == true || recentLogin())
+          && audited(b, 'member', m);
+      }
+
+      match /members/{m} {
+        allow read: if isActiveMember(b);
+        allow create: if verified() && m == me() && memberShapeOk(m) && (foundingOwner() || acceptingInvite());
+        allow update: if ownerUpdatesMember(m);
+        allow delete: if false;
+      }
+
+      // ---------- invites (doc id = lower-case email) ----------
+      function ownerWritesPendingInvite(e) {
+        let d = request.resource.data;
+        return isOwner(b)
+          && d.keys().hasOnly(['email', 'businessName', 'role', 'permissions', 'status',
+                               'createdAt', 'createdBy', 'lastAuditId'])
+          && d.email == e && e == e.lower()
+          && e.matches('^[^ @/]+@[^ @/]+[.][^ @/]+$')
+          && e != myEmail()
+          && d.role in ['entry_operator', 'viewer']
+          && validPermissions(d.permissions)
+          && d.status == 'pending'
+          && d.businessName == get(bizPath(b)).data.name
+          && d.createdBy == me() && isNow(d.createdAt)
+          && audited(b, 'invite', e);
+      }
+      function ownerRevokes(e) {
+        let d = request.resource.data;
+        return isOwner(b) && resource.data.status == 'pending'
+          && changedKeys().hasOnly(['status', 'revokedAt', 'revokedBy', 'lastAuditId'])
+          && d.status == 'revoked' && isNow(d.revokedAt) && d.revokedBy == me()
+          && audited(b, 'invite', e);
+      }
+      function inviteeAccepts(e) {
+        let d = request.resource.data;
+        return verified() && e == myEmail()
+          && resource.data.status == 'pending'
+          && changedKeys().hasOnly(['status', 'acceptedBy', 'acceptedAt', 'lastAuditId'])
+          && d.status == 'accepted' && d.acceptedBy == me() && isNow(d.acceptedAt)
+          && !exists(memberPath(b, me())) && existsAfter(memberPath(b, me()))
+          && audited(b, 'invite', e);
+      }
+
+      match /invites/{e} {
+        allow read: if isOwner(b) || (verified() && e == myEmail());
+        allow create: if ownerWritesPendingInvite(e);
+        // Re-inviting refreshes a pending/revoked invite; accepted invites are final.
+        allow update: if (resource.data.status != 'accepted' && (ownerWritesPendingInvite(e) || ownerRevokes(e)))
+          || inviteeAccepts(e);
+        allow delete: if false;
+      }
+
+      // ---------- audit log: append-only ----------
+      match /auditLogs/{a} {
+        allow read: if isOwner(b);
+        allow create: if signedIn()
+          && request.resource.data.keys().hasOnly(['actorUid', 'action', 'entityType', 'entityId',
+                                                    'before', 'after', 'reason', 'createdAt'])
+          && request.resource.data.actorUid == me()
+          && isNow(request.resource.data.createdAt)
+          && validText(request.resource.data.action, 1, 60)
+          && validText(request.resource.data.entityType, 1, 40)
+          && validText(request.resource.data.entityId, 1, 200)
+          && isActiveMemberAfter(b);
+        allow update, delete: if false;
+      }
+
+      // Owner-only party bank details (written in a later milestone).
+      match /parties/{p}/private/{d} {
+        allow read: if isOwner(b);
+        allow write: if false;
+      }
+
+      // Ledger collections: readable by members; writes are added milestone by milestone.
+      match /{coll}/{id} {
+        allow read: if isActiveMember(b) && coll in [
+          'parties', 'bills', 'entryBatches', 'purchaseReturns', 'discounts', 'credits',
+          'payments', 'paymentAllocations', 'paymentBatches', 'ledgerEntries', 'openingBalances'
+        ];
+        allow write: if false;
+      }
+    }
+  }
+}
