@@ -1,9 +1,13 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/firebase/app_action.dart';
 import '../../core/routing/route_decision.dart';
+import '../bills/bill_model.dart';
+import '../bills/ledger.dart';
 import '../../core/session/session.dart';
 import '../../core/widgets/common.dart';
 
@@ -55,6 +59,13 @@ class MoreScreen extends ConsumerWidget {
               subtitle: 'Invite people, set what they can do',
               onTap: () => context.go(Routes.members),
             ),
+          if (session.isOwner)
+            _Tile(
+              icon: Icons.health_and_safety_outlined,
+              title: 'Check data',
+              subtitle: 'Confirm every bill adds up',
+              onTap: () => _checkData(context, m!.businessId),
+            ),
           _Tile(
             icon: Icons.swap_horiz,
             title: 'Switch business',
@@ -72,6 +83,37 @@ class MoreScreen extends ConsumerWidget {
       ),
     );
   }
+}
+
+/// Owner's data health check: reads every bill once and checks its figures add up.
+Future<void> _checkData(BuildContext context, String businessId) async {
+  List<String>? problems;
+  int count = 0;
+  String? error;
+  try {
+    final snap = await runAction(() => FirebaseFirestore.instance
+        .collection('businesses/$businessId/bills')
+        .get(const GetOptions(source: Source.server)));
+    final bills = [for (final d in snap.docs) Bill.fromMap(d.id, d.data())];
+    count = bills.length;
+    problems = checkBills(bills);
+  } catch (e) {
+    error = e is AppActionError ? e.message : 'Could not run the check.';
+  }
+  if (!context.mounted) return;
+  await showDialog<void>(
+    context: context,
+    builder: (c) => AlertDialog(
+      title: Text(error != null ? 'Check failed' : problems!.isEmpty ? 'All good' : 'Problems found'),
+      content: SingleChildScrollView(
+        child: Text(error ??
+            (problems!.isEmpty
+                ? 'Checked $count bills. Every amount adds up.'
+                : 'Checked $count bills.\n\n${problems.join('\n')}')),
+      ),
+      actions: [FilledButton(onPressed: () => Navigator.pop(c), child: const Text('OK'))],
+    ),
+  );
 }
 
 class _Tile extends StatelessWidget {

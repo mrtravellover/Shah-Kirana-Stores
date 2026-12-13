@@ -8,10 +8,15 @@ class Routes {
   static const home = '/home';
   static const entry = '/entry';
   static const dues = '/dues';
+  static const entryOne = '/entry/one';
+  static String duesParty(String id) => '/dues/p/$id';
   static const parties = '/parties';
   static const partyNew = '/parties/new';
   static const partyImport = '/parties/import';
   static String party(String id) => '/parties/p/$id';
+  static String partyEdit(String id) => '/parties/p/$id/edit';
+  static String bill(String id) => '/bill/$id';
+  static String billCorrect(String id) => '/bill/$id/correct';
   static const more = '/more';
   static const members = '/more/members';
 

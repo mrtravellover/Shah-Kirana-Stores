@@ -106,3 +106,14 @@ Parties tab: search, add, edit (owner), switch off (owner; history is kept, noth
 **Import parties from Excel** (owner): first sheet, heading row with a party-name column; ACCOUNT, IFSC, BANK, GST
 columns are read if present. "NAME - CITY" is split into name and city. Rows already in the list are skipped,
 so importing the same file twice is safe. Bank details are stored in `parties/{id}/private/bank` and only the owner can read them.
+
+## Bills (M2)
+
+- **Entry tab:** "Many parties" (Bulk Entry) or "One party". Enter moves to the next field; Enter on the amount starts a new row.
+  Typing is kept on the phone until saved. Save All checks every row (party, amount more than zero, at most 2 decimals),
+  warns about a repeated bill number for the same party, and saves in one go. Tapping Save twice does not make two copies.
+- **Add one bill** (Home, or a party's page), **Pending Bills** (Dues tab), party ledger, and bill detail with **Correct** and **Reverse**.
+- With no internet the bills wait on the phone ("Waiting to sync") and are sent automatically when back online.
+- **The bill rules must be deployed before bills can be saved on the live site:**
+  `firebase deploy --only firestore -P prod --account <owner account>`
+

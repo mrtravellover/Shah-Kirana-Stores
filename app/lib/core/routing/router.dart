@@ -4,6 +4,10 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../features/auth/sign_in_screen.dart';
 import '../../features/auth/verify_email_screen.dart';
+import '../../features/bills/bill_detail_screen.dart';
+import '../../features/bills/dues_screen.dart';
+import '../../features/bills/entry_screen.dart';
+import '../../features/bills/party_ledger_screen.dart';
 import '../../features/home/home_screen.dart';
 import '../../features/more/members_screen.dart';
 import '../../features/more/more_screen.dart';
@@ -11,7 +15,6 @@ import '../../features/parties/parties_screen.dart';
 import '../../features/parties/party_form_screen.dart';
 import '../../features/parties/party_import_screen.dart';
 import '../../features/shell/app_shell.dart';
-import '../../features/shell/coming_soon_screen.dart';
 import '../../features/workspace/workspace_screen.dart';
 import '../session/session.dart';
 import 'route_decision.dart';
@@ -42,6 +45,17 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(path: Routes.signIn, builder: (_, _) => const SignInScreen()),
       GoRoute(path: Routes.verifyEmail, builder: (_, _) => const VerifyEmailScreen()),
       GoRoute(path: Routes.workspace, builder: (_, _) => const WorkspaceScreen()),
+      // Bill pages open on top of any tab (pushed), so Back returns to where you were.
+      GoRoute(
+        path: '/bill/:id',
+        builder: (_, s) => BillDetailScreen(key: ValueKey(s.pathParameters['id']), billId: s.pathParameters['id']!),
+        routes: [
+          GoRoute(
+            path: 'correct',
+            builder: (_, s) => CorrectBillScreen(billId: s.pathParameters['id']!),
+          ),
+        ],
+      ),
       StatefulShellRoute.indexedStack(
         builder: (context, state, shell) => AppShell(shell: shell),
         branches: [
@@ -51,21 +65,32 @@ final routerProvider = Provider<GoRouter>((ref) {
           StatefulShellBranch(routes: [
             GoRoute(
               path: Routes.entry,
-              builder: (_, _) => const ComingSoonScreen(
-                title: 'Bill Entry',
-                icon: Icons.edit_note,
-                message: 'Bulk bill entry arrives in the next update (Milestone 2).',
-              ),
+              builder: (_, _) => const EntryScreen(),
+              routes: [
+                GoRoute(
+                  path: 'one',
+                  builder: (_, s) => EntryScreen(
+                    key: ValueKey('one-${s.uri.queryParameters['party']}'),
+                    single: true,
+                    presetPartyId: s.uri.queryParameters['party'],
+                  ),
+                ),
+              ],
             ),
           ]),
           StatefulShellBranch(routes: [
             GoRoute(
               path: Routes.dues,
-              builder: (_, _) => const ComingSoonScreen(
-                title: 'Pending Bills',
-                icon: Icons.receipt_long,
-                message: 'Pending bills and payments arrive in Milestones 2 and 4.',
-              ),
+              builder: (_, _) => const DuesScreen(),
+              routes: [
+                GoRoute(
+                  path: 'p/:id',
+                  builder: (_, s) => PartyLedgerScreen(
+                    key: ValueKey('dues-${s.pathParameters['id']}'),
+                    partyId: s.pathParameters['id']!,
+                  ),
+                ),
+              ],
             ),
           ]),
           StatefulShellBranch(routes: [
@@ -77,10 +102,19 @@ final routerProvider = Provider<GoRouter>((ref) {
                 GoRoute(path: 'import', builder: (_, _) => const PartyImportScreen()),
                 GoRoute(
                   path: 'p/:id',
-                  builder: (_, s) => PartyFormScreen(
-                    key: ValueKey(s.pathParameters['id']),
-                    partyId: s.pathParameters['id'],
+                  builder: (_, s) => PartyLedgerScreen(
+                    key: ValueKey('party-${s.pathParameters['id']}'),
+                    partyId: s.pathParameters['id']!,
                   ),
+                  routes: [
+                    GoRoute(
+                      path: 'edit',
+                      builder: (_, s) => PartyFormScreen(
+                        key: ValueKey(s.pathParameters['id']),
+                        partyId: s.pathParameters['id'],
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),

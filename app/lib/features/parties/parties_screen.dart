@@ -7,6 +7,7 @@ import '../../core/routing/route_decision.dart';
 import '../../core/session/membership.dart';
 import '../../core/session/session.dart';
 import '../../core/widgets/common.dart';
+import '../bills/dues_screen.dart';
 import 'party_model.dart';
 import 'party_repository.dart';
 
@@ -45,6 +46,7 @@ class _PartiesScreenState extends ConsumerState<PartiesScreen> {
     final isOwner = m?.isOwner ?? false;
     final canAdd = m?.can(MemberPermission.quickAddParty) ?? false;
     final parties = ref.watch(partiesProvider);
+    final dues = {for (final d in ref.watch(duesProvider).value ?? const []) d.partyId: d.duePaise};
     final theme = Theme.of(context);
 
     return Scaffold(
@@ -136,9 +138,9 @@ class _PartiesScreenState extends ConsumerState<PartiesScreen> {
                       if (p.gstin.isNotEmpty) 'GST ${p.gstin}',
                       if (!p.active) 'Switched off',
                     ].join('  ·  ')),
-                    trailing: p.outstandingPaise == 0
+                    trailing: (dues[p.id] ?? 0) == 0
                         ? const Icon(Icons.chevron_right)
-                        : Text(formatPaise(p.outstandingPaise), style: theme.textTheme.titleMedium),
+                        : Text(formatPaise(dues[p.id]!), style: theme.textTheme.titleMedium),
                     onTap: () => context.go(Routes.party(p.id)),
                   ),
                 ),

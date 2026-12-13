@@ -2,6 +2,7 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../features/bills/drafts.dart';
 import '../session/session.dart';
 
 /// true = some network available. Used only for the status chip; the real test
@@ -13,15 +14,26 @@ final onlineProvider = StreamProvider<bool>((ref) async* {
   yield* c.onConnectivityChanged.map(isOnline);
 });
 
-/// "Online" / "Offline" chip. Text plus icon, never colour alone (PRD §12).
-/// "Waiting to sync (n)" joins this chip with the entry outbox in Milestone 2.
+/// "Online" / "Offline" / "Waiting to sync (n)" chip. Text plus icon, never colour alone (PRD §12).
 class SyncChip extends ConsumerWidget {
   const SyncChip({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final online = ref.watch(onlineProvider).value ?? true;
+    final outbox = ref.watch(outboxProvider);
     final scheme = Theme.of(context).colorScheme;
+    if (outbox.waiting.isNotEmpty) {
+      final n = outbox.billCount;
+      return Semantics(
+        label: 'Waiting to sync $n bills',
+        child: ActionChip(
+          avatar: Icon(outbox.sending ? Icons.sync : Icons.cloud_upload_outlined, size: 18),
+          label: Text('Waiting to sync ($n)'),
+          onPressed: online ? () => ref.read(outboxProvider.notifier).flush() : null,
+        ),
+      );
+    }
     return Semantics(
       label: online ? 'Online' : 'Offline',
       child: Container(

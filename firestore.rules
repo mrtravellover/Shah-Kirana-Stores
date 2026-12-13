@@ -10,8 +10,8 @@ rules_version = '2';
 //  * Every business write names an audit entry (lastAuditId) that must be created in the
 //    same batch for the same entity by the same person.
 //  * Nothing is ever deleted.
-//  * Financial collections (bills, payments, ...) stay closed until their rules arrive
-//    with the milestone that adds them.
+//  * Financial collections stay closed until their rules arrive with the milestone that
+//    adds them. Open so far: parties (M2 prep), entryBatches + bills (M2).
 service cloud.firestore {
   match /databases/{db}/documents {
 
@@ -286,6 +286,114 @@ service cloud.firestore {
           && request.resource.data.updatedBy == me() && isNow(request.resource.data.updatedAt)
           && existsAfter(/databases/$(db)/documents/businesses/$(b)/parties/$(p))
           && audited(b, 'party', p);
+        allow delete: if false;
+      }
+
+      // ---------- bill entry (Milestone 2) ----------
+      // The app saves bills in chunks. Each chunk is ONE batch: an entryBatches doc, its bills and
+      // ONE audit entry about the entry batch. Every id is fixed when the draft is made, so a
+      // retried chunk is refused as an update (nothing is created twice).
+      // Rules document reads per batch stay under 20: member + audit + entry batch + one per
+      // distinct party, so the app puts at most 15 distinct parties in a chunk.
+      function canEnterBills() {
+        return isActiveMember(b) && member().role in ['owner', 'entry_operator'];
+      }
+      function entryBatchPath(e) { return /databases/$(db)/documents/businesses/$(b)/entryBatches/$(e); }
+      function billPath(id) { return /databases/$(db)/documents/businesses/$(b)/bills/$(id); }
+      function partyPath(p) { return /databases/$(db)/documents/businesses/$(b)/parties/$(p); }
+      function validDate(s) {
+        return s is string && s.matches('^20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$');
+      }
+      // Indian financial year of a "YYYY-MM-DD" date, e.g. "2026-27".
+      function fyOf(s) {
+        let y = int(s[0:4]);
+        let start = int(s[5:7]) >= 4 ? y : y - 1;
+        return string(start) + '-' + string(start + 1)[2:4];
+      }
+      // Up to Rs 1,000 crore in whole paise.
+      function validAmount(a) { return a is int && a > 0 && a <= 100000000000000; }
+
+      match /entryBatches/{e} {
+        allow create: if canEnterBills()
+          && request.resource.data.keys().hasOnly(['entryDate', 'note', 'rowCount', 'totalAmountPaise', 'draftId',
+                                                    'chunkIndex', 'chunkCount', 'status',
+                                                    'createdAt', 'createdBy', 'lastAuditId'])
+          && validDate(request.resource.data.entryDate)
+          && optText(request.resource.data.note, 200)
+          && request.resource.data.rowCount is int && request.resource.data.rowCount >= 1
+          && request.resource.data.rowCount <= 400
+          && request.resource.data.totalAmountPaise is int && request.resource.data.totalAmountPaise > 0
+          && validText(request.resource.data.draftId, 1, 64)
+          && request.resource.data.chunkIndex is int && request.resource.data.chunkCount is int
+          && request.resource.data.chunkIndex >= 0
+          && request.resource.data.chunkIndex < request.resource.data.chunkCount
+          && request.resource.data.status == 'committed'
+          && request.resource.data.createdBy == me() && isNow(request.resource.data.createdAt)
+          && audited(b, 'entryBatch', e);
+        allow update, delete: if false;
+      }
+
+      function billShapeOk(d, id) {
+        return d.keys().hasOnly(['partyId', 'billNumber', 'billNumberKey', 'description', 'billDate', 'fy',
+                                 'originalAmountPaise', 'kind', 'entryBatchId', 'source',
+                                 'duplicateWarningAcknowledged', 'duplicateReason',
+                                 'returnedPaise', 'discountedPaise', 'creditedPaise', 'paidPaise', 'remainingPaise',
+                                 'status', 'replacesBillId', 'createdAt', 'createdBy', 'lastAuditId'])
+          && d.partyId is string
+          // One read per party (get() of a missing party fails the rule, so no separate exists()).
+          && get(partyPath(d.partyId)).data.active == true
+          && optText(d.billNumber, 40)
+          && d.billNumberKey == d.billNumber.upper()
+          && optText(d.description, 200)
+          && validDate(d.billDate) && d.fy == fyOf(d.billDate)
+          && validAmount(d.originalAmountPaise)
+          && d.kind == 'purchase' && d.source == 'manual'
+          && d.returnedPaise == 0 && d.discountedPaise == 0 && d.creditedPaise == 0 && d.paidPaise == 0
+          && d.remainingPaise == d.originalAmountPaise
+          && d.status == 'open'
+          && d.duplicateWarningAcknowledged is bool
+          && optText(d.duplicateReason, 200)
+          && (d.duplicateWarningAcknowledged == false || d.duplicateReason.size() >= 3)
+          && d.createdBy == me() && isNow(d.createdAt)
+          // Saved together with its entry batch, which carries the audit entry.
+          && d.entryBatchId is string
+          && existsAfter(entryBatchPath(d.entryBatchId))
+          && d.lastAuditId == getAfter(entryBatchPath(d.entryBatchId)).data.lastAuditId
+          && audited(b, 'entryBatch', d.entryBatchId)
+          // A correction: the bill it replaces is reversed in the same batch and points back here.
+          && (d.replacesBillId == null
+              || (d.replacesBillId is string
+                  && getAfter(billPath(d.replacesBillId)).data.status == 'reversed'
+                  && getAfter(billPath(d.replacesBillId)).data.replacedByBillId == id));
+      }
+
+      // Reverse a bill: only while nothing (return, discount, credit, payment) is posted against it.
+      // Owner: any bill. Bill entry: only bills they entered.
+      function canReverse(old) {
+        return isActiveMember(b)
+          && (member().role == 'owner' || (member().role == 'entry_operator' && old.createdBy == me()));
+      }
+      function reverseOk(id) {
+        let old = resource.data;
+        let d = request.resource.data;
+        return canReverse(old)
+          && old.status == 'open'
+          && old.returnedPaise == 0 && old.discountedPaise == 0 && old.creditedPaise == 0 && old.paidPaise == 0
+          && changedKeys().hasOnly(['status', 'reversedAt', 'reversedBy', 'reversalReason', 'replacedByBillId',
+                                    'lastAuditId'])
+          && d.status == 'reversed'
+          && isNow(d.reversedAt) && d.reversedBy == me()
+          && validText(d.reversalReason, 3, 200)
+          && (!('replacedByBillId' in d)
+              || (d.replacedByBillId is string
+                  && existsAfter(billPath(d.replacedByBillId))
+                  && getAfter(billPath(d.replacedByBillId)).data.replacesBillId == id))
+          && audited(b, 'bill', id);
+      }
+
+      match /bills/{id} {
+        allow create: if canEnterBills() && billShapeOk(request.resource.data, id);
+        allow update: if reverseOk(id);
         allow delete: if false;
       }
 

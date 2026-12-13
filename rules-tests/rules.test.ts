@@ -547,6 +547,233 @@ describe("parties", () => {
   });
 });
 
+// ---------- bills (same batches as app/lib/features/bills/bill_repository.dart) ----------
+
+interface BillRow {
+  id: string;
+  partyId: string;
+  billNumber?: string;
+  amount: unknown; // paise; unknown so tests can send bad values
+  date?: string;
+  fy?: string;
+  description?: string;
+  dupAck?: boolean;
+  dupReason?: string;
+  replacesBillId?: string | null;
+  extra?: Record<string, unknown>;
+}
+
+function fyOf(date: string) {
+  const y = Number(date.slice(0, 4));
+  const m = Number(date.slice(5, 7));
+  const start = m >= 4 ? y : y - 1;
+  return `${start}-${String((start + 1) % 100).padStart(2, "0")}`;
+}
+
+function billData(who: Person, r: BillRow, entryBatchId: string, auditId: string) {
+  const date = r.date ?? "2026-12-13";
+  const billNumber = r.billNumber ?? "";
+  return {
+    partyId: r.partyId,
+    billNumber,
+    billNumberKey: billNumber.toUpperCase(),
+    description: r.description ?? "",
+    billDate: date,
+    fy: r.fy ?? fyOf(date),
+    originalAmountPaise: r.amount,
+    kind: "purchase",
+    entryBatchId,
+    source: "manual",
+    duplicateWarningAcknowledged: r.dupAck ?? false,
+    duplicateReason: r.dupReason ?? "",
+    returnedPaise: 0,
+    discountedPaise: 0,
+    creditedPaise: 0,
+    paidPaise: 0,
+    remainingPaise: r.amount,
+    status: "open",
+    replacesBillId: r.replacesBillId ?? null,
+    createdAt: serverTimestamp(),
+    createdBy: who.uid,
+    lastAuditId: auditId,
+    ...r.extra,
+  };
+}
+
+/** Adds one entry chunk (entry batch + its bills + one audit) to [batch]. */
+function addChunk(fs: Firestore, batch: ReturnType<typeof writeBatch>, who: Person, b: string, entryBatchId: string, rows: BillRow[], opts: { skipBatchDoc?: boolean; skipAudit?: boolean } = {}) {
+  const a = audit(fs, b, who.uid, "bill.create", "entryBatch", entryBatchId);
+  if (!opts.skipBatchDoc) {
+    batch.set(doc(fs, `businesses/${b}/entryBatches/${entryBatchId}`), {
+      entryDate: "2026-12-13",
+      note: "",
+      rowCount: rows.length,
+      totalAmountPaise: rows.reduce((s, r) => s + (typeof r.amount === "number" ? r.amount : 0), 0) || 1,
+      draftId: "draft1",
+      chunkIndex: 0,
+      chunkCount: 1,
+      status: "committed",
+      createdAt: serverTimestamp(),
+      createdBy: who.uid,
+      lastAuditId: a.auditId,
+    });
+  }
+  for (const r of rows) batch.set(doc(fs, `businesses/${b}/bills/${r.id}`), billData(who, r, entryBatchId, a.auditId));
+  if (!opts.skipAudit) batch.set(a.ref, a.data);
+}
+
+function saveChunk(who: Person, b: string, entryBatchId: string, rows: BillRow[], opts: { skipBatchDoc?: boolean; skipAudit?: boolean } = {}) {
+  const fs = db(who);
+  const batch = writeBatch(fs);
+  addChunk(fs, batch, who, b, entryBatchId, rows, opts);
+  return batch.commit();
+}
+
+function reverseBatch(who: Person, b: string, billId: string, reason: string, extra: Record<string, unknown> = {}) {
+  const fs = db(who);
+  const batch = writeBatch(fs);
+  const a = audit(fs, b, who.uid, "bill.reverse", "bill", billId);
+  batch.update(doc(fs, `businesses/${b}/bills/${billId}`), {
+    status: "reversed",
+    reversedAt: serverTimestamp(),
+    reversedBy: who.uid,
+    reversalReason: reason,
+    lastAuditId: a.auditId,
+    ...extra,
+  });
+  batch.set(a.ref, a.data);
+  return batch.commit();
+}
+
+/** Correct = reverse the old bill + save a replacement in its own entry batch, linked both ways. */
+function correctBatch(who: Person, b: string, oldId: string, replacement: BillRow, opts: { linkBack?: boolean } = {}) {
+  const fs = db(who);
+  const batch = writeBatch(fs);
+  const a = audit(fs, b, who.uid, "bill.correct", "bill", oldId);
+  batch.update(doc(fs, `businesses/${b}/bills/${oldId}`), {
+    status: "reversed",
+    reversedAt: serverTimestamp(),
+    reversedBy: who.uid,
+    reversalReason: "Corrected: wrong amount",
+    ...(opts.linkBack === false ? {} : { replacedByBillId: replacement.id }),
+    lastAuditId: a.auditId,
+  });
+  batch.set(a.ref, a.data);
+  addChunk(fs, batch, who, b, id("eb"), [{ ...replacement, replacesBillId: oldId }]);
+  return batch.commit();
+}
+
+async function countBills(b: string) {
+  let count = 0;
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    count = (await getDocs(collection(ctx.firestore(), `businesses/${b}/bills`))).size;
+  });
+  return count;
+}
+
+describe("bills", () => {
+  const viewer: Person = { uid: "viewer2", email: "viewer2@example.test" };
+  const P = Array.from({ length: 16 }, (_, i) => `party${String(i).padStart(4, "0")}`);
+
+  beforeAll(async () => {
+    await env.clearFirestore();
+    await createBusinessBatch(owner, "bizA", "A Traders");
+    await createBusinessBatch(ownerB, "bizB", "B Traders");
+    await inviteBatch(owner, "bizA", father.email, "entry_operator");
+    await acceptBatch(father, "bizA");
+    await inviteBatch(owner, "bizA", viewer.email, "viewer");
+    await acceptBatch(viewer, "bizA");
+    await addPartiesBatch(owner, "bizA", P.slice(0, 8).map((p, i) => ({ id: p, name: `PARTY ${i}` })));
+    await addPartiesBatch(owner, "bizA", P.slice(8).map((p, i) => ({ id: p, name: `PARTY ${i + 8}` })));
+    await addPartiesBatch(owner, "bizA", [{ id: "partyOff", name: "SWITCHED OFF" }]);
+    await editPartyBatch(owner, "bizA", "partyOff", { active: false });
+  });
+
+  it("Scenario G: 30 rows over 15 parties save once; a retry creates nothing more", async () => {
+    const rows: BillRow[] = Array.from({ length: 30 }, (_, i) => ({
+      id: `g${String(i).padStart(3, "0")}`,
+      partyId: P[i % 15],
+      billNumber: `${100 + i}`,
+      amount: 1000_00 + i,
+    }));
+    await assertSucceeds(saveChunk(father, "bizA", "ebG", rows));
+    expect(await countBills("bizA")).toBe(30);
+    // Same ids again (lost reply, retry): refused, still 30 bills.
+    await assertFails(saveChunk(father, "bizA", "ebG", rows));
+    expect(await countBills("bizA")).toBe(30);
+  });
+
+  it("zero, negative, decimal, missing and too-large amounts are refused", async () => {
+    for (const amount of [0, -100, 10.5, null, "500", 100000000000001]) {
+      await assertFails(saveChunk(owner, "bizA", id("eb"), [{ id: id("b"), partyId: P[0], amount }]));
+    }
+  });
+
+  it("wrong date, wrong financial year, unknown or switched-off party are refused", async () => {
+    await assertFails(saveChunk(owner, "bizA", id("eb"), [{ id: id("b"), partyId: P[0], amount: 100, date: "2026-13-01" }]));
+    await assertFails(saveChunk(owner, "bizA", id("eb"), [{ id: id("b"), partyId: P[0], amount: 100, date: "2027-03-31", fy: "2027-28" }]));
+    await assertSucceeds(saveChunk(owner, "bizA", id("eb"), [{ id: id("b"), partyId: P[0], amount: 100, date: "2027-03-31", fy: "2026-27" }]));
+    await assertSucceeds(saveChunk(owner, "bizA", id("eb"), [{ id: id("b"), partyId: P[0], amount: 100, date: "2027-04-01", fy: "2027-28" }]));
+    await assertFails(saveChunk(owner, "bizA", id("eb"), [{ id: id("b"), partyId: "nope", amount: 100 }]));
+    await assertFails(saveChunk(owner, "bizA", id("eb"), [{ id: id("b"), partyId: "partyOff", amount: 100 }]));
+  });
+
+  it("a bill cannot claim payments, a different status or a mismatched key", async () => {
+    await assertFails(saveChunk(owner, "bizA", id("eb"), [{ id: id("b"), partyId: P[0], amount: 100, extra: { paidPaise: 100, remainingPaise: 0 } }]));
+    await assertFails(saveChunk(owner, "bizA", id("eb"), [{ id: id("b"), partyId: P[0], amount: 100, extra: { status: "settled" } }]));
+    await assertFails(saveChunk(owner, "bizA", id("eb"), [{ id: id("b"), partyId: P[0], amount: 100, billNumber: "a1", extra: { billNumberKey: "X" } }]));
+    await assertFails(saveChunk(owner, "bizA", id("eb"), [{ id: id("b"), partyId: P[0], amount: 100, extra: { createdBy: father.uid } }]));
+  });
+
+  it("a duplicate needs a reason", async () => {
+    await assertFails(saveChunk(owner, "bizA", id("eb"), [{ id: id("b"), partyId: P[0], amount: 100, billNumber: "100", dupAck: true, dupReason: "" }]));
+    await assertSucceeds(saveChunk(owner, "bizA", id("eb"), [{ id: id("b"), partyId: P[0], amount: 100, billNumber: "100", dupAck: true, dupReason: "Two bills, same number" }]));
+  });
+
+  it("bills must come with their entry batch and its audit entry", async () => {
+    await assertFails(saveChunk(owner, "bizA", id("eb"), [{ id: id("b"), partyId: P[0], amount: 100 }], { skipBatchDoc: true }));
+    await assertFails(saveChunk(owner, "bizA", id("eb"), [{ id: id("b"), partyId: P[0], amount: 100 }], { skipAudit: true }));
+  });
+
+  it("view-only members and outsiders cannot enter bills; members can read them", async () => {
+    await assertFails(saveChunk(viewer, "bizA", id("eb"), [{ id: id("b"), partyId: P[0], amount: 100 }]));
+    await assertFails(saveChunk(ownerB, "bizA", id("eb"), [{ id: id("b"), partyId: P[0], amount: 100 }]));
+    await assertSucceeds(getDoc(doc(db(viewer), "businesses/bizA/bills/g000")));
+    await assertFails(getDoc(doc(db(ownerB), "businesses/bizA/bills/g000")));
+  });
+
+  it("reverse: needs a reason; father only his own bills; owner any; never twice; never delete", async () => {
+    await assertFails(reverseBatch(father, "bizA", "g001", "no")); // reason too short
+    await assertSucceeds(reverseBatch(father, "bizA", "g001", "Entered twice"));
+    await assertFails(reverseBatch(father, "bizA", "g001", "Entered twice")); // already reversed
+
+    const ownersBill = id("b");
+    await assertSucceeds(saveChunk(owner, "bizA", id("eb"), [{ id: ownersBill, partyId: P[1], amount: 500 }]));
+    await assertFails(reverseBatch(father, "bizA", ownersBill, "Not mine to reverse"));
+    await assertFails(reverseBatch(viewer, "bizA", "g002", "Viewer tries"));
+    await assertSucceeds(reverseBatch(owner, "bizA", "g002", "Wrong party"));
+
+    await assertFails(deleteDoc(doc(db(owner), "businesses/bizA/bills/g003")));
+    await assertFails(reverseBatch(owner, "bizA", "g003", "Sneaky change", { originalAmountPaise: 1 }));
+    await assertFails(updateDoc(doc(db(owner), "businesses/bizA/bills/g003"), { description: "edited" }));
+  });
+
+  it("correct: old bill reversed and replacement saved together, linked both ways", async () => {
+    const newId = id("b");
+    await assertSucceeds(correctBatch(owner, "bizA", "g004", { id: newId, partyId: P[4], amount: 2000_00, billNumber: "104" }));
+    let old: Record<string, any> | undefined;
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      old = (await getDoc(doc(ctx.firestore(), "businesses/bizA/bills/g004"))).data();
+    });
+    expect(old?.status).toBe("reversed");
+    expect(old?.replacedByBillId).toBe(newId);
+    // A replacement that the old bill does not point back to is refused.
+    await assertFails(correctBatch(owner, "bizA", "g005", { id: id("b"), partyId: P[5], amount: 100 }, { linkBack: false }));
+    // Father may correct his own bill.
+    await assertSucceeds(correctBatch(father, "bizA", "g006", { id: id("b"), partyId: P[6], amount: 100 }));
+  });
+});
+
 describe("profiles and closed collections", () => {
   it("users manage only their own profile", async () => {
     const ok = { displayName: "Father", email: father.email, updatedAt: serverTimestamp() };

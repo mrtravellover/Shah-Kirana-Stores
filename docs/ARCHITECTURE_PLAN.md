@@ -654,3 +654,15 @@ Each milestone ends with the tests run and a pass/fail report. Milestones 1 to 4
 ---
 
 *Next step after approval: M0 (toolchain + scaffold), then M1.*
+
+---
+
+## M2 as built (13 Dec 2026, free Spark plan: no Cloud Functions)
+
+- **Save = one Firestore batch per chunk**, written by the app and checked by `firestore.rules`: the bills, one `entryBatches` doc and one audit entry. Bill ids are made on the phone when the row is typed, so a retried save writes the same ids. Rules allow create only, so a repeat is refused, and the app treats "all of these ids already exist" as saved (Scenario G: 30 rows saved, retried, still 30).
+- **Chunk limit: 15 distinct parties and 200 rows per batch.** Rules may read at most 20 documents per batch; each bill reads its party once (to check it is active), plus 4 fixed reads. Measured on the emulator: 16 parties pass, 17 are refused. Larger entries are split automatically.
+- **Party dues are computed on the phone from open bills** (`duesByParty`), not stored on the party. Without functions there is nothing to keep a stored total in step. `parties.outstandingPaise` stays 0 for now.
+- **`ledgerEntries` is deferred.** The party ledger is built from the party's bills: a reversal shows as a minus line on the day it was reversed.
+- **Reverse / correct:** the owner, or the person who entered the bill, can reverse an untouched bill (reason required). Correct = one batch that reverses the old bill and saves the new one, linked both ways (`replacedByBillId` / `replacesBillId`).
+- **Offline:** a save with no connection goes to an on-phone outbox and is sent when online; the top bar shows "Waiting to sync (n)".
+- **Check data** (More, owner): reads every bill and checks remaining = original − reductions and the status matches.
