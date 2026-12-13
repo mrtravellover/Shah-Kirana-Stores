@@ -33,11 +33,11 @@ class EntryScreen extends ConsumerStatefulWidget {
 
 class _RowUi {
   _RowUi(DraftRow r)
-      : party = TextEditingController(text: r.partyName),
-        billNo = TextEditingController(text: r.billNumber),
-        desc = TextEditingController(text: r.description),
-        amount = TextEditingController(text: r.amountText),
-        reason = TextEditingController(text: r.duplicateReason);
+    : party = TextEditingController(text: r.partyName),
+      billNo = TextEditingController(text: r.billNumber),
+      desc = TextEditingController(text: r.description),
+      amount = TextEditingController(text: r.amountText),
+      reason = TextEditingController(text: r.duplicateReason);
   final TextEditingController party, billNo, desc, amount, reason;
   final partyFocus = FocusNode();
   final billNoFocus = FocusNode();
@@ -204,7 +204,20 @@ class _EntryScreenState extends ConsumerState<EntryScreen> {
 
   // ---------- save ----------
 
+  bool _saving = false;
+
+  /// Save All (button or Ctrl+S). One save at a time, whichever way it was started.
   Future<void> _save(Set<String> activeIds) async {
+    if (_saving) return;
+    _saving = true;
+    try {
+      await _saveNow(activeIds);
+    } finally {
+      _saving = false;
+    }
+  }
+
+  Future<void> _saveNow(Set<String> activeIds) async {
     final d = _draft!;
     final b = _business!;
     setState(() {
@@ -232,8 +245,11 @@ class _EntryScreenState extends ConsumerState<EntryScreen> {
       }
       final unconfirmed = rows.where((r) => _dups.containsKey(r.id) && !r.duplicateAck).toList();
       if (unconfirmed.isNotEmpty) {
-        setState(() => _error = 'Possible duplicate bills (marked ⚠). Fix the bill number, or tick '
-            '"Save duplicate anyway" with a reason.');
+        setState(
+          () => _error =
+              'Possible duplicate bills (marked ⚠). Fix the bill number, or tick '
+              '"Save duplicate anyway" with a reason.',
+        );
         _scrollTo(unconfirmed.first);
         return;
       }
@@ -246,8 +262,13 @@ class _EntryScreenState extends ConsumerState<EntryScreen> {
     d.sending = true;
     await ref.read(draftStoreProvider).save(b, d);
     try {
-      await ref.read(billRepositoryProvider).saveDraft(b, d,
-          onChunk: (done, n) => mounted && n > 1 ? setState(() => _progress = 'Saved part $done of $n...') : null);
+      await ref
+          .read(billRepositoryProvider)
+          .saveDraft(
+            b,
+            d,
+            onChunk: (done, n) => mounted && n > 1 ? setState(() => _progress = 'Saved part $done of $n...') : null,
+          );
       await ref.read(draftStoreProvider).clear(b, d.mode);
       if (!mounted) return;
       setState(() {
@@ -316,7 +337,10 @@ class _EntryScreenState extends ConsumerState<EntryScreen> {
       );
     }
     if (_draft == null || _business != b) _load(b, widget.single ? EntryMode.single : EntryMode.bulk);
-    final active = [for (final p in parties.value ?? const <Party>[]) if (p.active) p];
+    final active = [
+      for (final p in parties.value ?? const <Party>[])
+        if (p.active) p,
+    ];
     final activeIds = {for (final p in active) p.id};
     final canAddParty = m.can(MemberPermission.quickAddParty);
     final title = widget.single ? 'Add one bill' : 'Bill Entry';
@@ -332,128 +356,148 @@ class _EntryScreenState extends ConsumerState<EntryScreen> {
     final (count, total) = d.totals;
     final insideDups = duplicatesInsideDraft(d);
 
-    return Scaffold(
-      appBar: WorkspaceAppBar(title: title, showBack: widget.single),
-      body: Column(children: [
-        Expanded(
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
-            children: [
-              if (!widget.single)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: SegmentedButton<EntryMode>(
-                    segments: const [
-                      ButtonSegment(value: EntryMode.bulk, icon: Icon(Icons.view_list), label: Text('Many parties')),
-                      ButtonSegment(value: EntryMode.party, icon: Icon(Icons.person), label: Text('One party')),
-                    ],
-                    selected: {d.mode},
-                    onSelectionChanged: (s) => _switchMode(s.first),
-                  ),
-                ),
-              _Header(
-                draft: d,
-                count: count,
-                total: total,
-                note: _note,
-                onNote: (v) {
-                  d.note = v;
-                  _changed();
-                },
-                onPickDate: () => _pickDate(),
-                onClear: _clearAll,
-              ),
-              if (d.mode == EntryMode.party)
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: _PartyField(
-                      controller: _headerParty,
-                      focusNode: _headerPartyFocus,
-                      parties: active,
-                      canAdd: canAddParty,
-                      label: 'Party for all these bills',
-                      error: _showErrors && (d.partyId == null) ? 'Choose a party' : null,
-                      onSelected: (p) {
-                        d.partyId = p.id;
-                        d.partyName = p.displayName;
-                        _changed();
-                        final first = d.rows.first;
-                        WidgetsBinding.instance.addPostFrameCallback((_) => _uiFor(first).billNoFocus.requestFocus());
-                      },
-                      onCleared: () {
-                        d.partyId = null;
-                        d.partyName = '';
-                        _changed();
-                      },
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.keyS, control: true): () => _save(activeIds),
+        const SingleActivator(LogicalKeyboardKey.keyS, meta: true): () => _save(activeIds),
+      },
+      child: Scaffold(
+        appBar: WorkspaceAppBar(title: title, showBack: widget.single),
+        body: Column(
+          children: [
+            Expanded(
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
+                children: [
+                  if (!widget.single)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: SegmentedButton<EntryMode>(
+                        segments: const [
+                          ButtonSegment(
+                            value: EntryMode.bulk,
+                            icon: Icon(Icons.view_list),
+                            label: Text('Many parties'),
+                          ),
+                          ButtonSegment(value: EntryMode.party, icon: Icon(Icons.person), label: Text('One party')),
+                        ],
+                        selected: {d.mode},
+                        onSelectionChanged: (s) => _switchMode(s.first),
+                      ),
                     ),
+                  _Header(
+                    draft: d,
+                    count: count,
+                    total: total,
+                    note: _note,
+                    onNote: (v) {
+                      d.note = v;
+                      _changed();
+                    },
+                    onPickDate: () => _pickDate(),
+                    onClear: _clearAll,
                   ),
-                ),
-              for (var i = 0; i < d.rows.length; i++)
-                _RowCard(
-                  key: ValueKey(d.rows[i].id),
-                  index: i,
-                  draft: d,
-                  row: d.rows[i],
-                  ui: _uiFor(d.rows[i]),
-                  parties: active,
-                  canAddParty: canAddParty,
-                  showParty: d.mode == EntryMode.bulk || d.mode == EntryMode.single,
-                  errors: _showErrors && !d.rows[i].isBlank
-                      ? rowErrors(d, d.rows[i], activePartyIds: activeIds)
-                      : const [],
-                  duplicate: _dups[d.rows[i].id] ??
-                      (insideDups.containsKey(d.rows[i].id)
-                          ? DuplicateHit(billId: '', billDate: '', amountPaise: 0, inDraftRow: insideDups[d.rows[i].id])
-                          : null),
-                  partyName: (id) => active.where((p) => p.id == id).firstOrNull?.displayName ?? '',
-                  showReady: _showErrors,
-                  isLast: i == d.rows.length - 1,
-                  single: widget.single,
-                  onChanged: _changed,
-                  onNext: () {
-                    if (widget.single) return;
-                    if (i == d.rows.length - 1) {
-                      _addRow();
-                    } else {
-                      final next = _uiFor(d.rows[i + 1]);
-                      (d.mode == EntryMode.bulk ? next.partyFocus : next.billNoFocus).requestFocus();
-                    }
-                  },
-                  onCopyParty: i == 0 || d.mode != EntryMode.bulk
-                      ? null
-                      : () {
-                          final prev = d.rows[i - 1];
-                          d.rows[i]
-                            ..partyId = prev.partyId
-                            ..partyName = prev.partyName;
-                          _uiFor(d.rows[i]).party.text = prev.partyName;
-                          _changed();
-                        },
-                  onPickDate: () => _pickDate(row: d.rows[i]),
-                  onRemove: widget.single ? null : () => _removeRow(d.rows[i]),
-                ),
-              if (!widget.single)
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: TextButton.icon(
-                    onPressed: () => _addRow(),
-                    icon: const Icon(Icons.add),
-                    label: const Text('Add row'),
-                  ),
-                ),
-            ],
-          ),
+                  if (d.mode == EntryMode.party)
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: _PartyField(
+                          controller: _headerParty,
+                          focusNode: _headerPartyFocus,
+                          parties: active,
+                          canAdd: canAddParty,
+                          label: 'Party for all these bills',
+                          error: _showErrors && (d.partyId == null) ? 'Choose a party' : null,
+                          onSelected: (p) {
+                            d.partyId = p.id;
+                            d.partyName = p.displayName;
+                            _changed();
+                            final first = d.rows.first;
+                            WidgetsBinding.instance.addPostFrameCallback(
+                              (_) => _uiFor(first).billNoFocus.requestFocus(),
+                            );
+                          },
+                          onCleared: () {
+                            d.partyId = null;
+                            d.partyName = '';
+                            _changed();
+                          },
+                        ),
+                      ),
+                    ),
+                  for (var i = 0; i < d.rows.length; i++)
+                    _RowCard(
+                      key: ValueKey(d.rows[i].id),
+                      index: i,
+                      draft: d,
+                      row: d.rows[i],
+                      ui: _uiFor(d.rows[i]),
+                      parties: active,
+                      canAddParty: canAddParty,
+                      showParty: d.mode == EntryMode.bulk || d.mode == EntryMode.single,
+                      errors: _showErrors && !d.rows[i].isBlank
+                          ? rowErrors(d, d.rows[i], activePartyIds: activeIds)
+                          : const [],
+                      duplicate:
+                          _dups[d.rows[i].id] ??
+                          (insideDups.containsKey(d.rows[i].id)
+                              ? DuplicateHit(
+                                  billId: '',
+                                  billDate: '',
+                                  amountPaise: 0,
+                                  inDraftRow: insideDups[d.rows[i].id],
+                                )
+                              : null),
+                      partyName: (id) => active.where((p) => p.id == id).firstOrNull?.displayName ?? '',
+                      showReady: _showErrors,
+                      isLast: i == d.rows.length - 1,
+                      single: widget.single,
+                      onChanged: _changed,
+                      onNext: () {
+                        if (widget.single) return;
+                        if (i == d.rows.length - 1) {
+                          _addRow();
+                        } else {
+                          final next = _uiFor(d.rows[i + 1]);
+                          (d.mode == EntryMode.bulk ? next.partyFocus : next.billNoFocus).requestFocus();
+                        }
+                      },
+                      onCopyParty: i == 0 || d.mode != EntryMode.bulk
+                          ? null
+                          : () {
+                              final prev = d.rows[i - 1];
+                              d.rows[i]
+                                ..partyId = prev.partyId
+                                ..partyName = prev.partyName;
+                              _uiFor(d.rows[i]).party.text = prev.partyName;
+                              _changed();
+                            },
+                      onPickDate: () => _pickDate(row: d.rows[i]),
+                      onRemove: widget.single ? null : () => _removeRow(d.rows[i]),
+                    ),
+                  if (!widget.single)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        onPressed: () => _addRow(),
+                        icon: const Icon(Icons.add),
+                        label: const Text('Add row'),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            _Footer(
+              count: count,
+              total: total,
+              single: widget.single,
+              error: _error,
+              progress: _progress,
+              onSave: () => _save(activeIds),
+            ),
+          ],
         ),
-        _Footer(
-          count: count,
-          total: total,
-          single: widget.single,
-          error: _error,
-          progress: _progress,
-          onSave: () => _save(activeIds),
-        ),
-      ]),
+      ),
     );
   }
 }
@@ -484,37 +528,42 @@ class _Header extends StatelessWidget {
     return Card(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            Expanded(
-              child: OutlinedButton.icon(
-                onPressed: onPickDate,
-                icon: const Icon(Icons.event),
-                label: Text('Date: ${formatBusinessDate(draft.entryDate)}'),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: onPickDate,
+                    icon: const Icon(Icons.event),
+                    label: Text('Date: ${formatBusinessDate(draft.entryDate)}'),
+                  ),
+                ),
+                PopupMenuButton<String>(
+                  tooltip: 'More',
+                  onSelected: (v) => v == 'clear' ? onClear() : null,
+                  itemBuilder: (_) => const [PopupMenuItem(value: 'clear', child: Text('Clear all rows'))],
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: TextField(
+                controller: note,
+                onChanged: onNote,
+                textCapitalization: TextCapitalization.sentences,
+                decoration: const InputDecoration(labelText: 'Note for this entry (optional)', isDense: true),
               ),
             ),
-            PopupMenuButton<String>(
-              tooltip: 'More',
-              onSelected: (v) => v == 'clear' ? onClear() : null,
-              itemBuilder: (_) => const [PopupMenuItem(value: 'clear', child: Text('Clear all rows'))],
+            const SizedBox(height: 8),
+            Text(
+              count == 0 ? 'No bills yet' : '$count bill${count == 1 ? '' : 's'} · ${formatPaise(total)}',
+              style: t.titleMedium,
             ),
-          ]),
-          const SizedBox(height: 8),
-          Padding(
-            padding: const EdgeInsets.only(right: 8),
-            child: TextField(
-              controller: note,
-              onChanged: onNote,
-              textCapitalization: TextCapitalization.sentences,
-              decoration: const InputDecoration(labelText: 'Note for this entry (optional)', isDense: true),
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            count == 0 ? 'No bills yet' : '$count bill${count == 1 ? '' : 's'} · ${formatPaise(total)}',
-            style: t.titleMedium,
-          ),
-        ]),
+          ],
+        ),
       ),
     );
   }
@@ -555,11 +604,15 @@ class _PartyField extends ConsumerWidget {
       if (p.city.toLowerCase().contains(query)) return 3;
       return 9;
     }
-    final hits = [for (final p in parties) if (score(p) < 9) p]
-      ..sort((a, b) {
-        final c = score(a).compareTo(score(b));
-        return c != 0 ? c : a.name.compareTo(b.name);
-      });
+
+    final hits =
+        [
+          for (final p in parties)
+            if (score(p) < 9) p,
+        ]..sort((a, b) {
+          final c = score(a).compareTo(score(b));
+          return c != 0 ? c : a.name.compareTo(b.name);
+        });
     return hits.take(8).toList();
   }
 
@@ -586,10 +639,7 @@ class _PartyField extends ConsumerWidget {
         final hits = match(parties, v.text);
         final typed = v.text.trim();
         final exact = parties.any((p) => p.name.toLowerCase() == typed.toLowerCase() || p.displayName == typed);
-        return [
-          ...hits,
-          if (canAdd && typed.length >= 2 && !exact) Party(id: _newPartyId, name: typed),
-        ];
+        return [...hits, if (canAdd && typed.length >= 2 && !exact) Party(id: _newPartyId, name: typed)];
       },
       onSelected: (p) {
         if (p.id == _newPartyId) {
@@ -681,27 +731,30 @@ class _QuickAddPartyDialogState extends ConsumerState<_QuickAddPartyDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-        title: const Text('Add new party'),
-        content: Column(mainAxisSize: MainAxisSize.min, children: [
-          TextField(
-            controller: _name,
-            autofocus: true,
-            textCapitalization: TextCapitalization.characters,
-            decoration: const InputDecoration(labelText: 'Party name'),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _city,
-            textCapitalization: TextCapitalization.characters,
-            decoration: const InputDecoration(labelText: 'City (optional)'),
-          ),
-          if (_error != null) ...[const SizedBox(height: 12), ErrorBox(_error!)],
-        ]),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-          BusyButton(label: 'Add party', onPressed: _add),
-        ],
-      );
+    title: const Text('Add new party'),
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        TextField(
+          controller: _name,
+          autofocus: true,
+          textCapitalization: TextCapitalization.characters,
+          decoration: const InputDecoration(labelText: 'Party name'),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _city,
+          textCapitalization: TextCapitalization.characters,
+          decoration: const InputDecoration(labelText: 'City (optional)'),
+        ),
+        if (_error != null) ...[const SizedBox(height: 12), ErrorBox(_error!)],
+      ],
+    ),
+    actions: [
+      TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+      BusyButton(label: 'Add party', onPressed: _add),
+    ],
+  );
 }
 
 // ---------- one row ----------
@@ -799,101 +852,129 @@ class _RowCard extends StatelessWidget {
       key: ui.key,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 4, 4, 12),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            Text(single ? 'Bill' : 'Row ${index + 1}', style: t.labelLarge),
-            const SizedBox(width: 8),
-            if (hasOwnDate)
-              ActionChip(
-                avatar: const Icon(Icons.event, size: 16),
-                label: Text(formatBusinessDate(row.date!, withYear: false)),
-                onPressed: onPickDate,
-              ),
-            if (ready) ...[
-              const SizedBox(width: 8),
-              Icon(Icons.check_circle, size: 18, color: Colors.green.shade700),
-              const SizedBox(width: 4),
-              Text('Ready', style: TextStyle(color: Colors.green.shade800)),
-            ],
-            const Spacer(),
-            PopupMenuButton<String>(
-              tooltip: 'Row actions',
-              onSelected: (v) {
-                if (v == 'copy') onCopyParty?.call();
-                if (v == 'date') onPickDate();
-                if (v == 'remove') onRemove?.call();
-              },
-              itemBuilder: (_) => [
-                if (onCopyParty != null) const PopupMenuItem(value: 'copy', child: Text("Copy previous row's party")),
-                const PopupMenuItem(value: 'date', child: Text('Different date for this bill')),
-                if (onRemove != null) const PopupMenuItem(value: 'remove', child: Text('Remove row')),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Text(single ? 'Bill' : 'Row ${index + 1}', style: t.labelLarge),
+                const SizedBox(width: 8),
+                if (hasOwnDate)
+                  ActionChip(
+                    avatar: const Icon(Icons.event, size: 16),
+                    label: Text(formatBusinessDate(row.date!, withYear: false)),
+                    onPressed: onPickDate,
+                  ),
+                if (ready) ...[
+                  const SizedBox(width: 8),
+                  Icon(Icons.check_circle, size: 18, color: Colors.green.shade700),
+                  const SizedBox(width: 4),
+                  Text('Ready', style: TextStyle(color: Colors.green.shade800)),
+                ],
+                const Spacer(),
+                PopupMenuButton<String>(
+                  tooltip: 'Row actions',
+                  onSelected: (v) {
+                    if (v == 'copy') onCopyParty?.call();
+                    if (v == 'date') onPickDate();
+                    if (v == 'remove') onRemove?.call();
+                  },
+                  itemBuilder: (_) => [
+                    if (onCopyParty != null)
+                      const PopupMenuItem(value: 'copy', child: Text("Copy previous row's party")),
+                    const PopupMenuItem(value: 'date', child: Text('Different date for this bill')),
+                    if (onRemove != null) const PopupMenuItem(value: 'remove', child: Text('Remove row')),
+                  ],
+                ),
               ],
             ),
-          ]),
-          Padding(
-            padding: const EdgeInsets.only(right: 8),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              if (showParty) ...[
-                _PartyField(
-                  controller: ui.party,
-                  focusNode: ui.partyFocus,
-                  parties: parties,
-                  canAdd: canAddParty,
-                  onSelected: (p) {
-                    row.partyId = p.id;
-                    row.partyName = p.displayName;
-                    if (row.duplicateAck) row.duplicateAck = false;
-                    onChanged();
-                    WidgetsBinding.instance.addPostFrameCallback((_) => ui.billNoFocus.requestFocus());
-                  },
-                  onCleared: () {
-                    row.partyId = null;
-                    row.partyName = '';
-                    onChanged();
-                  },
-                ),
-                const SizedBox(height: 8),
-              ],
-              LayoutBuilder(builder: (context, c) {
-                if (c.maxWidth >= 560) {
-                  return Row(children: [
-                    Expanded(flex: 2, child: billNo),
-                    const SizedBox(width: 8),
-                    Expanded(flex: 5, child: desc),
-                    const SizedBox(width: 8),
-                    Expanded(flex: 3, child: amount),
-                  ]);
-                }
-                return Column(children: [
-                  Row(children: [
-                    Expanded(flex: 2, child: billNo),
-                    const SizedBox(width: 8),
-                    Expanded(flex: 3, child: amount),
-                  ]),
-                  const SizedBox(height: 8),
-                  desc,
-                ]);
-              }),
-              for (final e in errors)
-                Padding(
-                  padding: const EdgeInsets.only(top: 6),
-                  child: Row(children: [
-                    Icon(Icons.cancel, size: 18, color: scheme.error),
-                    const SizedBox(width: 6),
-                    Expanded(child: Text(e, style: TextStyle(color: scheme.error, fontSize: 15))),
-                  ]),
-                ),
-              if (duplicate != null) _DuplicateBox(row: row, hit: duplicate!, ui: ui, draft: draft, onChanged: onChanged),
-            ]),
-          ),
-        ]),
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (showParty) ...[
+                    _PartyField(
+                      controller: ui.party,
+                      focusNode: ui.partyFocus,
+                      parties: parties,
+                      canAdd: canAddParty,
+                      onSelected: (p) {
+                        row.partyId = p.id;
+                        row.partyName = p.displayName;
+                        if (row.duplicateAck) row.duplicateAck = false;
+                        onChanged();
+                        WidgetsBinding.instance.addPostFrameCallback((_) => ui.billNoFocus.requestFocus());
+                      },
+                      onCleared: () {
+                        row.partyId = null;
+                        row.partyName = '';
+                        onChanged();
+                      },
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                  LayoutBuilder(
+                    builder: (context, c) {
+                      if (c.maxWidth >= 560) {
+                        return Row(
+                          children: [
+                            Expanded(flex: 2, child: billNo),
+                            const SizedBox(width: 8),
+                            Expanded(flex: 5, child: desc),
+                            const SizedBox(width: 8),
+                            Expanded(flex: 3, child: amount),
+                          ],
+                        );
+                      }
+                      return Column(
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(flex: 2, child: billNo),
+                              const SizedBox(width: 8),
+                              Expanded(flex: 3, child: amount),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          desc,
+                        ],
+                      );
+                    },
+                  ),
+                  for (final e in errors)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Row(
+                        children: [
+                          Icon(Icons.cancel, size: 18, color: scheme.error),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(e, style: TextStyle(color: scheme.error, fontSize: 15)),
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (duplicate != null)
+                    _DuplicateBox(row: row, hit: duplicate!, ui: ui, draft: draft, onChanged: onChanged),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
 }
 
 class _DuplicateBox extends StatelessWidget {
-  const _DuplicateBox({required this.row, required this.hit, required this.ui, required this.draft, required this.onChanged});
+  const _DuplicateBox({
+    required this.row,
+    required this.hit,
+    required this.ui,
+    required this.draft,
+    required this.onChanged,
+  });
   final DraftRow row;
   final DuplicateHit hit;
   final _RowUi ui;
@@ -911,34 +992,42 @@ class _DuplicateBox extends StatelessWidget {
       margin: const EdgeInsets.only(top: 8),
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(color: const Color(0xFFFFF4E0), borderRadius: BorderRadius.circular(10)),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Icon(Icons.warning_amber_rounded, color: Color(0xFF8A5A00)),
-          const SizedBox(width: 8),
-          Expanded(child: Text(text, style: const TextStyle(fontSize: 15, color: Color(0xFF5C3D00)))),
-        ]),
-        CheckboxListTile(
-          contentPadding: EdgeInsets.zero,
-          dense: true,
-          controlAffinity: ListTileControlAffinity.leading,
-          value: row.duplicateAck,
-          onChanged: (v) {
-            row.duplicateAck = v ?? false;
-            onChanged();
-          },
-          title: const Text('Save duplicate anyway'),
-        ),
-        if (row.duplicateAck)
-          TextField(
-            controller: ui.reason,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Icon(Icons.warning_amber_rounded, color: Color(0xFF8A5A00)),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(text, style: const TextStyle(fontSize: 15, color: Color(0xFF5C3D00))),
+              ),
+            ],
+          ),
+          CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            controlAffinity: ListTileControlAffinity.leading,
+            value: row.duplicateAck,
             onChanged: (v) {
-              row.duplicateReason = v;
+              row.duplicateAck = v ?? false;
               onChanged();
             },
-            textCapitalization: TextCapitalization.sentences,
-            decoration: const InputDecoration(labelText: 'Reason (required)', isDense: true),
+            title: const Text('Save duplicate anyway'),
           ),
-      ]),
+          if (row.duplicateAck)
+            TextField(
+              controller: ui.reason,
+              onChanged: (v) {
+                row.duplicateReason = v;
+                onChanged();
+              },
+              textCapitalization: TextCapitalization.sentences,
+              decoration: const InputDecoration(labelText: 'Reason (required)', isDense: true),
+            ),
+        ],
+      ),
     );
   }
 }
@@ -972,11 +1061,27 @@ class _Footer extends StatelessWidget {
         top: false,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            if (error != null) ...[ErrorBox(error!), const SizedBox(height: 8)],
-            if (progress != null) ...[Text(progress!, textAlign: TextAlign.center), const SizedBox(height: 6)],
-            SizedBox(height: 52, child: BusyButton(label: label, icon: Icons.save, onPressed: onSave)),
-          ]),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (error != null) ...[ErrorBox(error!), const SizedBox(height: 8)],
+              if (progress != null) ...[Text(progress!, textAlign: TextAlign.center), const SizedBox(height: 6)],
+              if (MediaQuery.sizeOf(context).width >= 900)
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 6),
+                  child: Text(
+                    'Keyboard: Enter moves to the next box · Ctrl+S saves',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 14, color: Color(0xFF4A5A62)),
+                  ),
+                ),
+              SizedBox(
+                height: 52,
+                child: BusyButton(label: label, icon: Icons.save, onPressed: onSave),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -996,8 +1101,11 @@ class _SavedView extends ConsumerWidget {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        Icon(offline ? Icons.cloud_upload_outlined : Icons.check_circle,
-            size: 64, color: offline ? const Color(0xFF8A5A00) : Colors.green.shade700),
+        Icon(
+          offline ? Icons.cloud_upload_outlined : Icons.check_circle,
+          size: 64,
+          color: offline ? const Color(0xFF8A5A00) : Colors.green.shade700,
+        ),
         const SizedBox(height: 8),
         Text(
           offline
@@ -1016,7 +1124,10 @@ class _SavedView extends ConsumerWidget {
           ),
         ],
         const SizedBox(height: 20),
-        SizedBox(height: 52, child: FilledButton.icon(onPressed: onNew, icon: const Icon(Icons.add), label: const Text('Start new entry'))),
+        SizedBox(
+          height: 52,
+          child: FilledButton.icon(onPressed: onNew, icon: const Icon(Icons.add), label: const Text('Start new entry')),
+        ),
         const SizedBox(height: 20),
         Text(offline ? 'Waiting to send' : 'Review these bills', style: t.titleMedium),
         const SizedBox(height: 8),
@@ -1024,11 +1135,13 @@ class _SavedView extends ConsumerWidget {
           Card(
             child: ListTile(
               title: Text(saved.draft.partyNameOf(r)),
-              subtitle: Text([
-                if (cleanBillNumber(r.billNumber).isNotEmpty) 'Bill ${cleanBillNumber(r.billNumber)}',
-                formatBusinessDate(saved.draft.dateOf(r)),
-                if (cleanText(r.description).isNotEmpty) cleanText(r.description),
-              ].join(' · ')),
+              subtitle: Text(
+                [
+                  if (cleanBillNumber(r.billNumber).isNotEmpty) 'Bill ${cleanBillNumber(r.billNumber)}',
+                  formatBusinessDate(saved.draft.dateOf(r)),
+                  if (cleanText(r.description).isNotEmpty) cleanText(r.description),
+                ].join(' · '),
+              ),
               trailing: Text(formatPaise(parseRupeesToPaise(r.amountText)), style: t.titleMedium),
               onTap: offline ? null : () => context.push(Routes.bill(r.id)),
             ),

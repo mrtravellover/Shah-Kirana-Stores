@@ -1,3 +1,4 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -24,41 +25,9 @@ class HomeScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final session = ref.watch(sessionProvider);
     final m = session.membership;
-    final theme = Theme.of(context);
     final name = (m?.displayName ?? session.user?.displayName ?? '').split(' ').first;
-    final isOwner = session.isOwner;
     final canEnter = m != null && m.role != MemberRole.viewer;
 
-    return Scaffold(
-      appBar: const WorkspaceAppBar(title: 'Home'),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Text(name.isEmpty ? 'Welcome' : 'Welcome, $name', style: theme.textTheme.headlineSmall),
-          if (m != null) Text('You are signed in as: ${m.role.label}', style: theme.textTheme.bodyLarge),
-          const SizedBox(height: 20),
-          _QuickAction(
-            icon: Icons.post_add,
-            label: 'Bulk Entry',
-            sublabel: "Enter today's bills",
-            primary: true,
-            onTap: () => context.go(Routes.entry),
-          ),
-          _QuickAction(
-            icon: Icons.note_add_outlined,
-            label: 'Add one bill',
-            onTap: () => context.go(Routes.entry),
-          ),
-          _QuickAction(
-            icon: Icons.receipt_long,
-            label: 'Pending Bills',
-            onTap: () => context.go(Routes.dues),
-          ),
-          if (isOwner)
-            _QuickAction(
-              icon: Icons.payments_outlined,
-              label: 'Prepare Payment',
-              onTap: () => context.go(Routes.dues),
     final dues = ref.watch(duesProvider).value ?? const [];
     final totalDue = dues.fold<int>(0, (s, d) => s + d.duePaise);
     final today = (ref.watch(todaysBillsProvider).value ?? const <Bill>[]).where((b) => !b.isReversed).toList();
@@ -91,20 +60,6 @@ class HomeScreen extends ConsumerWidget {
                 onTap: () => context.go(Routes.dues),
               ),
             ),
-          const SizedBox(height: 12),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Row(children: [
-                Icon(Icons.info_outline, color: theme.colorScheme.primary),
-                const SizedBox(width: 12),
-                const Expanded(
-                  child: Text(
-                    'Totals (amount payable, bills today, payments) will show here once bill entry is added in the next update.',
-                    style: TextStyle(fontSize: 16),
-                  ),
-                ),
-              ]),
             const SizedBox(width: 12),
             Expanded(
               child: _StatCard(label: 'Bills today', value: '${today.length}', sub: '${formatPaise(todayTotal)} entered'),
@@ -144,7 +99,6 @@ class HomeScreen extends ConsumerWidget {
             padding: const EdgeInsets.only(bottom: 10),
             child: BillTile(bill: b, partyName: parties[b.partyId]?.name ?? 'Unknown party'),
           ),
-        ],
     ];
 
     return Scaffold(
@@ -181,19 +135,10 @@ class HomeScreen extends ConsumerWidget {
   }
 }
 
-class _QuickAction extends StatelessWidget {
-  const _QuickAction({
-    required this.icon,
-    required this.label,
-    required this.onTap,
-    this.sublabel,
-    this.primary = false,
-  });
 class _SectionTitle extends StatelessWidget {
   const _SectionTitle(this.text);
   final String text;
 
-  final IconData icon;
   @override
   Widget build(BuildContext context) =>
       Text(text, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700, color: _ink));
@@ -207,8 +152,6 @@ ShapeBorder get _cardShape => RoundedRectangleBorder(
 class _StatCard extends StatelessWidget {
   const _StatCard({required this.label, required this.value, required this.sub, this.onTap});
   final String label;
-  final String? sublabel;
-  final bool primary;
   final String value;
   final String sub;
   final VoidCallback? onTap;
@@ -293,27 +236,6 @@ class _ActionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final fg = primary ? scheme.onPrimary : scheme.onSurface;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: Material(
-        color: primary ? scheme.primary : Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(16),
-          onTap: onTap,
-          child: Container(
-            constraints: BoxConstraints(minHeight: primary ? 88 : 68),
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-            decoration: primary
-                ? null
-                : BoxDecoration(
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: scheme.outlineVariant),
-                  ),
-            child: Row(children: [
-              Icon(icon, size: primary ? 36 : 28, color: primary ? fg : scheme.primary),
-              const SizedBox(width: 16),
     return Material(
       color: Colors.white,
       shape: _cardShape,
@@ -328,12 +250,6 @@ class _ActionCard extends StatelessWidget {
               Icon(icon, size: 32, color: scheme.primary),
               const SizedBox(width: 18),
               Expanded(
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(label,
-                      style: TextStyle(fontSize: primary ? 22 : 19, fontWeight: FontWeight.w700, color: fg)),
-                  if (sublabel != null)
-                    Text(sublabel!, style: TextStyle(fontSize: 16, color: fg.withValues(alpha: 0.85))),
-                ]),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -344,8 +260,6 @@ class _ActionCard extends StatelessWidget {
                   ],
                 ),
               ),
-              Icon(Icons.chevron_right, color: fg),
-            ]),
               const Icon(Icons.chevron_right, size: 28, color: Color(0xFF2E3E45)),
             ],
           ),

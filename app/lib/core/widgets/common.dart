@@ -37,18 +37,24 @@ class SyncChip extends ConsumerWidget {
     return Semantics(
       label: online ? 'Online' : 'Offline',
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
         decoration: BoxDecoration(
-          color: online ? const Color(0xFFE6F4EA) : scheme.errorContainer,
+          color: online ? const Color(0xFFE3F2E6) : scheme.errorContainer,
           borderRadius: BorderRadius.circular(20),
         ),
         child: Row(mainAxisSize: MainAxisSize.min, children: [
-          Icon(online ? Icons.cloud_done_outlined : Icons.cloud_off, size: 18,
-              color: online ? const Color(0xFF1E6B34) : scheme.onErrorContainer),
-          const SizedBox(width: 6),
+          if (online)
+            Container(
+              width: 9,
+              height: 9,
+              decoration: const BoxDecoration(color: Color(0xFF1E7A3C), shape: BoxShape.circle),
+            )
+          else
+            Icon(Icons.cloud_off, size: 18, color: scheme.onErrorContainer),
+          const SizedBox(width: 8),
           Text(online ? 'Online' : 'Offline',
               style: TextStyle(
-                  fontSize: 14,
+                  fontSize: 16,
                   fontWeight: FontWeight.w600,
                   color: online ? const Color(0xFF1E6B34) : scheme.onErrorContainer)),
         ]),
@@ -64,41 +70,50 @@ class WorkspaceAppBar extends ConsumerWidget implements PreferredSizeWidget {
   final String title;
   final bool showBack;
 
+  bool get _hasTitle => title.isNotEmpty;
+
   @override
-  Size get preferredSize => const Size.fromHeight(84);
+  Size get preferredSize => Size.fromHeight(_hasTitle ? 85 : 69);
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final m = ref.watch(sessionProvider).membership;
     final businessName = ref.watch(currentBusinessNameProvider).value ?? m?.businessName ?? '';
     final theme = Theme.of(context);
-    return AppBar(
-      toolbarHeight: 84,
-      automaticallyImplyLeading: showBack,
-      titleSpacing: showBack ? 0 : 16,
-      title: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(children: [
-            Icon(Icons.store, size: 18, color: theme.colorScheme.primary),
-            const SizedBox(width: 6),
-            Flexible(
-              child: Text(
-                businessName,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: theme.colorScheme.primary,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-          ]),
-          const SizedBox(height: 2),
-          Text(title, style: theme.textTheme.titleLarge),
-        ],
+    final name = Row(children: [
+      Icon(Icons.storefront_outlined, size: _hasTitle ? 20 : 24, color: theme.colorScheme.primary),
+      const SizedBox(width: 10),
+      Flexible(
+        child: Text(
+          businessName,
+          overflow: TextOverflow.ellipsis,
+          style: _hasTitle
+              ? theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.primary, fontWeight: FontWeight.w700)
+              : const TextStyle(fontSize: 19, fontWeight: FontWeight.w700, color: Color(0xFF16323D)),
+        ),
       ),
-      actions: const [SyncChip(), SizedBox(width: 12)],
+    ]);
+    return AppBar(
+      toolbarHeight: _hasTitle ? 84 : 68,
+      backgroundColor: theme.scaffoldBackgroundColor,
+      surfaceTintColor: Colors.transparent,
+      automaticallyImplyLeading: showBack,
+      titleSpacing: showBack ? 0 : 20,
+      title: _hasTitle
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [name, const SizedBox(height: 2), Text(title, style: theme.textTheme.titleLarge)],
+            )
+          : name,
+      actions: const [SyncChip(), SizedBox(width: 16)],
+      bottom: PreferredSize(
+        preferredSize: const Size.fromHeight(1),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: Divider(height: 1, thickness: 1.5, color: theme.colorScheme.outlineVariant.withValues(alpha: 0.6)),
+        ),
+      ),
     );
   }
 }
